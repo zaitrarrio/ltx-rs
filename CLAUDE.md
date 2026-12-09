@@ -156,8 +156,10 @@ State and invariants only; the reasoning is in `docs/design.md`.
   (`fixtures_schedule.py`); guidance at the pipeline defaults (CFG 3 / 7,
   STG 1 / 1 at block 28, modality 3 / 3, rescale 0.7 / 0.7, video / audio),
   30 steps, `DEFAULT_NEGATIVE_PROMPT`: up to 4 DiT forwards per step.
-- CLI: `ltx check | plan | generate | chain | ic | hdr | dfr | decode`;
-  `--synthetic` runs the tiny
+- CLI: `ltx check | plan | generate | chain | ic | hdr | dfr | decode | download`;
+  `download` fetches the weights into `--model-dir` (Hugging Face by
+  default, `--source r2` for the private `fv-weights` bucket, `--plan`
+  for a `weights plan` file); see `docs/download.md`. `--synthetic` runs the tiny
   configs on synthetic weights through the whole path
   (`crates/ltx-cli/tests/synthetic.rs`). `chain` needs clips of at least
   two overlaps when audio is on (the stitcher's sync contract).

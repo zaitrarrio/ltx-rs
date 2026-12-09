@@ -15,6 +15,13 @@ ltx-wgpu = { version = "0.2.0", path = "../ltx-wgpu", optional = true }
 ltx-metal = { version = "0.2.0", path = "../ltx-metal", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde_json = "1.0.154"
+# `download`: the shared ranged-transfer library (git: not on crates.io).
+weights = { git = "https://github.com/zaitrarrio/weights-rs", rev = "8084e3a8a9f64661eee791c5c486ec74780539a6" }
+# `download`: S3 SigV4 signing for the R2 source (sha2 + hmac) and the
+# free-disk pre-check (libc::statvfs).
+sha2 = "0.10"
+hmac = "0.12"
+libc = "0.2"
 
 [features]
 default = ["wgpu", "metal"]

@@ -16,3 +16,9 @@ Rust, on one op vocabulary with three backends: the CPU reference, WebGPU
 | `ltx-model` | the LTX-2.5 models written once against `Backend`, plus the backend conformance checker |
 
 Status: work in progress. See `CLAUDE.md` for what is true now.
+
+Weights: `ltx download` fetches the LTX-2.5 tree into `--model-dir`
+(Hugging Face by default — the repo is gated, so downloads need
+`HF_TOKEN`; `--source r2` for the private `fv-weights` bucket). See
+`docs/download.md` — base set ~70 GB, `--two-stage` / `--full` /
+`--extras` add the upsampler, the full transformer and the extras tree.

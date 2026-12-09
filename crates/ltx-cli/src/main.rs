@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 mod cond;
 mod decode;
 mod dfr;
+mod download;
 #[allow(dead_code)]
 mod enhance;
 #[allow(dead_code)]
@@ -208,6 +209,12 @@ enum Cmd {
     /// slots, two spatial stages, optional temporal refine rounds and a
     /// tiled epilogue.
     Dfr(dfr::DfrArgs),
+    /// Fetch the LTX-2.5 weights into `--model-dir`, in the layout
+    /// `generate` loads (Hugging Face by default — the repo is gated, so
+    /// file downloads need `HF_TOKEN`; `--source r2` for the private
+    /// `fv-weights` bucket). `generate --weights int4 | mxfp8` is
+    /// load-time quantisation only: it does not shrink this download.
+    Download(download::DownloadArgs),
 }
 
 /// Run `body` with the selected backend; an explicit choice never falls back.
@@ -557,6 +564,7 @@ fn main() -> Result<()> {
             let kind = resolve(args.run.backend);
             with_backend!(kind, |be| dfr::run(&be, &args))
         }
+        Cmd::Download(args) => download::run(&args),
     }
 }
 
