@@ -1194,32 +1194,8 @@ impl Cuda {
     fn htod(&self, dst: u64, src: &[u8], st: &Arc<CudaStream>) {
         const BOUNCE: usize = 64 << 20;
         self.count_upload(src.len());
-        if self.use_pin && self.staging.load(std::sync::atomic::Ordering::Relaxed) {
-            let mut g = self.bounce.lock().unwrap();
-            if g.is_none() {
-                // SAFETY: written before it is read.
-                if let Ok(b) = unsafe { self.ctx.alloc_pinned_with_flags::<u8>(BOUNCE, 0) } {
-                    *g = Some((b, 0));
-                }
-            }
-            if let Some((buf, used)) = g.as_mut() {
-                let off = *used;
-                if off + src.len() <= BOUNCE {
-                    let slot = &mut buf.as_mut_slice().expect("pinned")[off..off + src.len()];
-                    slot.copy_from_slice(src);
-                    *used = (off + src.len()).div_ceil(256) * 256;
-                    // SAFETY: the bounce region stays untouched until the next
-                    // `prefetch_begin`, which waits for this prefetch's copies.
-                    unsafe {
-                        cudarc::driver::result::memcpy_htod_async(dst, &*slot, st.cu_stream())
-                            .expect("upload")
-                    };
-                    return;
-                }
-            }
-        }
-        const RING: usize = 64 << 20;
-        const RING_MAX: usize = 4 << 20;
+        const RING: usize = 128 << 20;
+        const RING_MAX: usize = 32 << 20;
         let compute = Arc::ptr_eq(st, &self.stream);
         if self.use_pin && compute && !src.is_empty() && src.len() <= RING_MAX {
             let mut g = self.ring.lock().unwrap();
@@ -1246,6 +1222,30 @@ impl Cuda {
                         .expect("upload")
                 };
                 return;
+            }
+        }
+        if self.use_pin && self.staging.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut g = self.bounce.lock().unwrap();
+            if g.is_none() {
+                // SAFETY: written before it is read.
+                if let Ok(b) = unsafe { self.ctx.alloc_pinned_with_flags::<u8>(BOUNCE, 0) } {
+                    *g = Some((b, 0));
+                }
+            }
+            if let Some((buf, used)) = g.as_mut() {
+                let off = *used;
+                if off + src.len() <= BOUNCE {
+                    let slot = &mut buf.as_mut_slice().expect("pinned")[off..off + src.len()];
+                    slot.copy_from_slice(src);
+                    *used = (off + src.len()).div_ceil(256) * 256;
+                    // SAFETY: the bounce region stays untouched until the next
+                    // `prefetch_begin`, which waits for this prefetch's copies.
+                    unsafe {
+                        cudarc::driver::result::memcpy_htod_async(dst, &*slot, st.cu_stream())
+                            .expect("upload")
+                    };
+                    return;
+                }
             }
         }
         // SAFETY: `src` outlives the copy: the stream is synchronised before returning.
@@ -1965,38 +1965,20 @@ impl Backend for Cuda {
 
     fn write(&self, buf: &CuBuf, data: &[f32]) {
         assert!(data.len() <= buf.len);
-        if buf.f32 {
-            let h: Vec<u16> = data
-                .iter()
+        let h: Vec<u16> = if buf.f32 {
+            data.iter()
                 .flat_map(|v| {
                     let b = v.to_bits();
                     [(b & 0xffff) as u16, (b >> 16) as u16]
                 })
-                .collect();
-            // SAFETY: `h` holds 2·data.len() u16 and the destination at least that many.
-            unsafe {
-                cudarc::driver::result::memcpy_htod_async(
-                    self.ptr(buf),
-                    &h,
-                    self.stream.cu_stream(),
-                )
-                .expect("write")
-            };
+                .collect()
         } else {
-            let h: Vec<u16> = data.iter().map(|&v| bf16::from_f32(v).to_bits()).collect();
-            // SAFETY: `h` is a host slice of `data.len()` u16s and the
-            // destination holds at least that many; the copy is ordered on this
-            // stream and `h` is kept alive until the stream is synchronised.
-            unsafe {
-                cudarc::driver::result::memcpy_htod_async(
-                    self.ptr(buf),
-                    &h,
-                    self.stream.cu_stream(),
-                )
-                .expect("write")
-            };
-        }
-        self.stream.synchronize().expect("sync");
+            data.iter().map(|&v| bf16::from_f32(v).to_bits()).collect()
+        };
+        // SAFETY: `u16` reinterpreted as its bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(h.as_ptr() as *const u8, h.len() * 2) };
+        // On the compute stream, through the ring: no wait.
+        self.htod(self.ptr(buf), bytes, &self.stream);
     }
 
     fn download(&self, buf: &CuBuf) -> Vec<f32> {

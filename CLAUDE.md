@@ -197,6 +197,10 @@ State and invariants only; the reasoning is in `docs/design.md`.
   decode went 1.79 → 0.97 s). Measured and not worth it: 8-bit text
   cross-attention (no gain), QKV fusion (~50 ms per clip of activation
   quantisation, needs a strided RMSNorm).
+- `write` goes through the pinned ring like the small uploads (no stream
+  sync; the ring is 128 MB for sources ≤ 32 MB and is checked before the
+  prefetch bounce buffer). The step itself stays host-synchronous (x0
+  guidance on the host, held to diffusers); the DiT forward is GPU-bound.
 - No speed claim without a measurement on named hardware (card, driver,
   power limit) recorded under `docs/runs/`.
 - Weights live in R2 (`fv-weights`) / the EU volume per fastvideo-rs's
