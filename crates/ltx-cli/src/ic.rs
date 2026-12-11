@@ -171,6 +171,7 @@ pub fn ic<B: Backend>(
             upsampler: false,
             transformer_dir: a.transformer_dir.clone(),
             lora: r.loras(),
+            text: a.text_weights()?,
         },
     )?;
     let mut m = m;
@@ -376,6 +377,7 @@ pub fn hdr<B: Backend>(be: &B, a: &HdrArgs) -> Result<()> {
             upsampler: false,
             transformer_dir: None,
             lora: a.refs.loras(),
+            text: Default::default(),
         },
     )?;
     let cfg = &m.pipeline.dit.cfg;

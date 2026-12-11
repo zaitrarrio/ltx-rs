@@ -36,6 +36,7 @@ use crate::linear::Linear;
 use ltx_core::{
     Error, Result,
     backend::{Act, Backend, BoxRows, Gate, Modulation, Rope},
+    quant::WeightQuant,
     weights::{Manifest, WeightSource},
 };
 
@@ -166,6 +167,53 @@ pub fn manifest(cfg: &ConnectorsConfig) -> Manifest {
     m
 }
 
+/// The format `fmt` gives the connectors' linear `key` (no `.weight`): the
+/// stacks' attention and FFN linears get `fmt`; the gate logits (halved at
+/// load) and the input projections (permuted and scaled at load) stay as
+/// stored.
+pub fn block_format(key: &str, fmt: WeightQuant) -> WeightQuant {
+    let block = (key.starts_with("video_connector.transformer_blocks.")
+        || key.starts_with("audio_connector.transformer_blocks."))
+        && [
+            ".attn1.to_q",
+            ".attn1.to_k",
+            ".attn1.to_v",
+            ".attn1.to_out.0",
+            ".ff.net.0.proj",
+            ".ff.net.2",
+        ]
+        .iter()
+        .any(|s| key.ends_with(s));
+    if block { fmt } else { WeightQuant::Native }
+}
+
+/// Write the connectors of `src` to `out` with the blocks' linears in `fmt`
+/// ([`block_format`]) and every other tensor as stored: what
+/// [`Connectors::load_as`] reads, bit-identical to quantizing at load.
+pub fn write_quantized(
+    src: &dyn WeightSource,
+    cfg: &ConnectorsConfig,
+    fmt: WeightQuant,
+    out: &std::path::Path,
+    shard_bytes: usize,
+) -> Result<usize> {
+    use ltx_core::export::{ShardWriter, quantize_with};
+    let meta = std::collections::HashMap::from([
+        ("ltx.format".to_string(), "quant/1".to_string()),
+        ("ltx.weights".to_string(), fmt.to_string()),
+        ("ltx.variant".to_string(), "connectors".to_string()),
+    ]);
+    let mut w = ShardWriter::new(out, "diffusion_pytorch_model", shard_bytes, meta)?;
+    quantize_with(
+        src,
+        &manifest(cfg),
+        &|k| block_format(k, fmt),
+        None,
+        &mut |t| w.push(t),
+    )?;
+    w.finish()
+}
+
 struct Block<B: Backend> {
     q: Linear<B>,
     k: Linear<B>,
@@ -190,16 +238,6 @@ struct Stack<B: Backend> {
     one: B::Buf,
 }
 
-fn plain<B: Backend>(
-    be: &B,
-    src: &dyn WeightSource,
-    key: &str,
-    rows: usize,
-    cols: usize,
-) -> Result<Linear<B>> {
-    crate::linear::load_plain(be, src, key, rows, cols, true)
-}
-
 impl<B: Backend> Stack<B> {
     fn load(
         be: &B,
@@ -207,17 +245,22 @@ impl<B: Backend> Stack<B> {
         modality: &str,
         cfg: StackConfig,
         all: &ConnectorsConfig,
+        fmt: WeightQuant,
     ) -> Result<Self> {
         let d = cfg.inner();
         let p = format!("{modality}_connector");
+        let shapes: crate::linear::Shapes = manifest(all).into_iter().collect();
+        // A block linear: `fmt` unless the checkpoint stores it quantized.
+        let lin =
+            |key: String| crate::linear::load_as(be, src, &shapes, &[key.as_str()], true, fmt);
         let mut blocks = Vec::with_capacity(cfg.layers);
         for i in 0..cfg.layers {
             let b = format!("{p}.transformer_blocks.{i}");
             blocks.push(Block {
-                q: plain(be, src, &format!("{b}.attn1.to_q"), d, d)?,
-                k: plain(be, src, &format!("{b}.attn1.to_k"), d, d)?,
-                v: plain(be, src, &format!("{b}.attn1.to_v"), d, d)?,
-                out: plain(be, src, &format!("{b}.attn1.to_out.0"), d, d)?,
+                q: lin(format!("{b}.attn1.to_q"))?,
+                k: lin(format!("{b}.attn1.to_k"))?,
+                v: lin(format!("{b}.attn1.to_v"))?,
+                out: lin(format!("{b}.attn1.to_out.0"))?,
                 norm_q: crate::linear::vector(be, src, &format!("{b}.attn1.norm_q.weight"), d)?,
                 norm_k: crate::linear::vector(be, src, &format!("{b}.attn1.norm_k.weight"), d)?,
                 gate: if cfg.gated {
@@ -244,8 +287,8 @@ impl<B: Backend> Stack<B> {
                 } else {
                     None
                 },
-                ff_in: plain(be, src, &format!("{b}.ff.net.0.proj"), 4 * d, d)?,
-                ff_out: plain(be, src, &format!("{b}.ff.net.2"), d, 4 * d)?,
+                ff_in: lin(format!("{b}.ff.net.0.proj"))?,
+                ff_out: lin(format!("{b}.ff.net.2"))?,
             });
         }
         let registers =
@@ -427,6 +470,24 @@ pub struct Connectors<B: Backend> {
 
 impl<B: Backend> Connectors<B> {
     pub fn load(be: &B, src: &dyn WeightSource, cfg: ConnectorsConfig) -> Result<Self> {
+        Self::load_as(be, src, cfg, WeightQuant::Native)
+    }
+
+    /// [`Connectors::load`] with the blocks' linears (attention q / k / v /
+    /// out, FFN in / out) in `fmt` (native or int8, [`block_format`]); a
+    /// checkpoint that stores them quantized ([`write_quantized`]) is read as
+    /// stored whatever `fmt` says.
+    pub fn load_as(
+        be: &B,
+        src: &dyn WeightSource,
+        cfg: ConnectorsConfig,
+        fmt: WeightQuant,
+    ) -> Result<Self> {
+        if !matches!(fmt, WeightQuant::Native | WeightQuant::Int8) {
+            return Err(Error::Config(format!(
+                "connector weights: native or int8, not {fmt}"
+            )));
+        }
         let missing = ltx_core::weights::missing(src, &manifest(&cfg));
         if !missing.is_empty() {
             return Err(Error::Weights(format!(
@@ -436,8 +497,8 @@ impl<B: Backend> Connectors<B> {
             )));
         }
         Ok(Self {
-            video: Stack::load(be, src, "video", cfg.video, &cfg)?,
-            audio: Stack::load(be, src, "audio", cfg.audio, &cfg)?,
+            video: Stack::load(be, src, "video", cfg.video, &cfg, fmt)?,
+            audio: Stack::load(be, src, "audio", cfg.audio, &cfg, fmt)?,
             cfg,
         })
     }
