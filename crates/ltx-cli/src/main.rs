@@ -204,6 +204,45 @@ enum Cmd {
         #[arg(long = "next-prompt")]
         next_prompts: Vec<String>,
     },
+    /// Write a quantized copy of the DiT (`<out>/transformer/`, or the
+    /// `--transformer-dir`'s name) and of the text connectors
+    /// (`<out>/connectors/`): the block linears as int8 / 4-bit codes
+    /// (`<key>.weight.q8` / `.q4` + `.scale` [+ `.zero`]), every other tensor
+    /// as stored. A stored file decides its own format at load (`--weights`
+    /// does not re-quantize it), with the same codes as quantizing at load.
+    Quantize {
+        #[arg(long)]
+        model_dir: PathBuf,
+        /// The DiT to quantize instead of `<model-dir>/transformer`.
+        #[arg(long)]
+        transformer_dir: Option<PathBuf>,
+        /// int8 | int4[-hqq][-gN][-ffn] | mxfp8 for the DiT's block linears.
+        #[arg(long, default_value = "int8")]
+        weights: ltx_core::quant::WeightQuant,
+        /// native | int8 for the connectors' block linears (native skips them).
+        #[arg(long, default_value = "int8")]
+        connector_weights: String,
+        /// The output tree (created; existing component directories are refused).
+        #[arg(long)]
+        out: PathBuf,
+        /// Shard size in GB.
+        #[arg(long, default_value_t = 4.0)]
+        shard_gb: f64,
+    },
+    /// Write the Gemma text encoder with its language layers as int8 codes
+    /// (a complete text encoder, half the bytes): `generate` reads
+    /// `<model-dir>/text_encoder_int8` by default (`--encoder-weights`),
+    /// bit-identical to quantizing `text_encoder/` at load.
+    QuantizeEncoder {
+        #[arg(long)]
+        model_dir: PathBuf,
+        /// Default `<model-dir>/text_encoder_int8`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Shard size in GB.
+        #[arg(long, default_value_t = 4.0)]
+        shard_gb: f64,
+    },
     /// Diffusion Fidelity Rendering (diffusers' DFR recipe): keyframe
     /// slots, two spatial stages, optional temporal refine rounds and a
     /// tiled epilogue.
@@ -338,6 +377,154 @@ fn check<B: Backend>(
         bail!("{bad} of {} checks failed (tolerance {tol:e})", res.len());
     }
     println!("all {} checks pass (tolerance {tol:e})", res.len());
+    Ok(())
+}
+
+fn shard_bytes(gb: f64) -> usize {
+    (gb.max(0.01) * 1e9) as usize
+}
+
+/// An export never writes into an existing component directory (the trees
+/// are add-only).
+fn refuse_existing(dir: &Path) -> Result<()> {
+    if dir.exists() {
+        bail!(
+            "{} exists; write a quantized tree to a new directory",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+/// A component directory written as `.<name>.partial` beside `dst` (a
+/// leftover from an interrupted run is replaced) and renamed onto `dst`
+/// once `write` has finished, so a loader never sees half a tree.
+fn write_component<T>(dst: &Path, write: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    refuse_existing(dst)?;
+    let name = dst.file_name().context("output has no name")?;
+    let tmp = dst.with_file_name(format!(".{}.partial", name.to_string_lossy()));
+    if tmp.exists() {
+        std::fs::remove_dir_all(&tmp)?;
+    }
+    let out = write(&tmp)?;
+    std::fs::rename(&tmp, dst)?;
+    Ok(out)
+}
+
+/// The `*.json` files of `from` other than shard indexes (`config.json`).
+fn copy_configs(from: &Path, to: &Path) -> Result<()> {
+    for e in std::fs::read_dir(from)? {
+        let p = e?.path();
+        let name = p
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        if name.ends_with(".json") && !name.ends_with(".safetensors.index.json") {
+            std::fs::copy(&p, to.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
+/// `ltx quantize`.
+fn quantize(
+    model_dir: &Path,
+    transformer_dir: Option<&Path>,
+    weights: ltx_core::quant::WeightQuant,
+    connector_weights: &str,
+    out: &Path,
+    shard_gb: f64,
+) -> Result<()> {
+    use ltx_core::{quant::WeightQuant, weights::SafetensorsDir};
+    let conn = match connector_weights {
+        "native" => WeightQuant::Native,
+        "int8" => WeightQuant::Int8,
+        o => bail!("--connector-weights {o}: native | int8"),
+    };
+    if !weights.is_quantized() {
+        bail!("--weights native would only copy the DiT");
+    }
+    let tdir = transformer_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| model_dir.join("transformer"));
+    let name = tdir
+        .file_name()
+        .context("--transformer-dir has no name")?
+        .to_owned();
+    let dst = out.join(&name);
+    refuse_existing(&dst)?;
+    if conn.is_quantized() {
+        refuse_existing(&out.join("connectors"))?;
+    }
+    let cfg_json = std::fs::read_to_string(tdir.join("config.json"))
+        .with_context(|| format!("read {}/config.json", tdir.display()))?;
+    let cfg = ltx_model::dit::LtxDitConfig::from_json(&cfg_json)?;
+    let src = SafetensorsDir::open(&tdir).with_context(|| format!("open {}", tdir.display()))?;
+    let t0 = std::time::Instant::now();
+    let bytes = write_component(&dst, |tmp| {
+        let mut w = ltx_core::export::ShardWriter::new(
+            tmp,
+            "diffusion_pytorch_model",
+            shard_bytes(shard_gb),
+            ltx_core::export::metadata(weights, &name.to_string_lossy()),
+        )?;
+        let mut last = 0usize;
+        ltx_core::export::quantize_with(
+            &src,
+            &ltx_model::dit::manifest(&cfg),
+            &|k| weights.for_layer_key(k, cfg.layers),
+            None,
+            &mut |t| {
+                let n = t.0.clone();
+                w.push(t)?;
+                if w.bytes() - last >= 2 << 30 {
+                    last = w.bytes();
+                    eprintln!(
+                        "{:.1} GB at {n} ({:.0}s)",
+                        last as f64 / 1e9,
+                        t0.elapsed().as_secs_f64()
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        let bytes = w.finish()?;
+        copy_configs(&tdir, tmp)?;
+        Ok(bytes)
+    })?;
+    println!(
+        "{}: {weights}, {:.3} GB -> {} in {:.1}s",
+        tdir.display(),
+        bytes as f64 / 1e9,
+        dst.display(),
+        t0.elapsed().as_secs_f64()
+    );
+    if conn.is_quantized() {
+        let t1 = std::time::Instant::now();
+        let cdir = model_dir.join("connectors");
+        let csrc =
+            SafetensorsDir::open(&cdir).with_context(|| format!("open {}", cdir.display()))?;
+        let cdst = out.join("connectors");
+        let bytes = write_component(&cdst, |tmp| {
+            let b = ltx_model::connectors::write_quantized(
+                &csrc,
+                &ltx_model::connectors::ConnectorsConfig::ltx25(),
+                conn,
+                tmp,
+                shard_bytes(shard_gb),
+            )?;
+            copy_configs(&cdir, tmp)?;
+            Ok(b)
+        })?;
+        println!(
+            "{}: {conn}, {:.3} GB -> {} in {:.1}s",
+            cdir.display(),
+            bytes as f64 / 1e9,
+            cdst.display(),
+            t1.elapsed().as_secs_f64()
+        );
+    }
     Ok(())
 }
 
@@ -552,6 +739,61 @@ fn main() -> Result<()> {
                 overlap,
                 &next_prompts
             ))
+        }
+        Cmd::Quantize {
+            model_dir,
+            transformer_dir,
+            weights,
+            connector_weights,
+            out,
+            shard_gb,
+        } => quantize(
+            &model_dir,
+            transformer_dir.as_deref(),
+            weights,
+            &connector_weights,
+            &out,
+            shard_gb,
+        ),
+        Cmd::QuantizeEncoder {
+            model_dir,
+            out,
+            shard_gb,
+        } => {
+            let out = out.unwrap_or_else(|| model_dir.join("text_encoder_int8"));
+            refuse_existing(&out)?;
+            let te = model_dir.join("text_encoder");
+            let src = ltx_core::weights::SafetensorsDir::open(&te)
+                .with_context(|| format!("open {}", te.display()))?;
+            let t0 = std::time::Instant::now();
+            let mut last = 0usize;
+            let bytes = write_component(&out, |tmp| {
+                let b = ltx_text::gemma::write_int8_tree(
+                    &src,
+                    &ltx_text::gemma::GemmaConfig::ltx25(),
+                    tmp,
+                    shard_bytes(shard_gb),
+                    &mut |name, b| {
+                        if b - last >= 1 << 30 {
+                            last = b;
+                            eprintln!(
+                                "{:.1} GB at {name} ({:.0}s)",
+                                b as f64 / 1e9,
+                                t0.elapsed().as_secs_f64()
+                            );
+                        }
+                    },
+                )?;
+                copy_configs(&te, tmp)?;
+                Ok(b)
+            })?;
+            println!(
+                "text encoder int8: {:.3} GB -> {} in {:.1}s",
+                bytes as f64 / 1e9,
+                out.display(),
+                t0.elapsed().as_secs_f64()
+            );
+            Ok(())
         }
         Cmd::Dfr(args) => {
             let kind = resolve(args.run.backend);

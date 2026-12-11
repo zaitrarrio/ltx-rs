@@ -258,6 +258,23 @@ pub fn load_host(
     adapters: &[Adapter],
     branch: bool,
 ) -> Result<HostLinear> {
+    let fmt = quant.for_key(keys[0]);
+    load_host_as(src, shapes, keys, bias, fmt, adapters, branch)
+}
+
+/// [`load_host`] with the format given outright (`fmt` is what an unstored
+/// weight is quantized to), for models whose linears are not the DiT's
+/// blocks ([`WeightQuant::for_key`] keeps those native): the text encoder's
+/// language layers, the connectors' blocks.
+pub fn load_host_as(
+    src: &dyn WeightSource,
+    shapes: &Shapes,
+    keys: &[&str],
+    bias: bool,
+    fmt: WeightQuant,
+    adapters: &[Adapter],
+    branch: bool,
+) -> Result<HostLinear> {
     let err = |m: String| Error::Weights(m);
     // With `branch`, LoRA pairs stay factors (`HostLowRank`) and only dense
     // deltas (set_weight / diff) force the f32 rebuild, so a stored quantized
@@ -328,7 +345,7 @@ pub fn load_host(
         cols = i;
     }
     let w = if stored.is_empty() {
-        match quant.for_key(keys[0]) {
+        match fmt {
             WeightQuant::Native => HostWeight::F32(w),
             WeightQuant::Int8 => HostWeight::Q8(Q8::quantize(&w, rows, cols)),
             WeightQuant::Int4 { group, hqq, .. } => {
@@ -453,6 +470,19 @@ pub fn load<B: Backend>(
     adapters: &[Adapter],
 ) -> Result<Linear<B>> {
     Ok(load_host(src, shapes, keys, bias, quant, adapters, false)?.upload(be))
+}
+
+/// [`load`] in the format `fmt` ([`load_host_as`]); a stored linear keeps
+/// its stored format.
+pub fn load_as<B: Backend>(
+    be: &B,
+    src: &dyn WeightSource,
+    shapes: &Shapes,
+    keys: &[&str],
+    bias: bool,
+    fmt: WeightQuant,
+) -> Result<Linear<B>> {
+    Ok(load_host_as(src, shapes, keys, bias, fmt, &[], false)?.upload(be))
 }
 
 /// A plain f32 `[rows, cols]` matrix (+ bias) from the source, as a device linear.

@@ -46,6 +46,19 @@ pub struct RunArgs {
     /// native | int8 | int4 | mxfp8 for the DiT's block linears.
     #[arg(long, default_value = "native")]
     pub weights: String,
+    /// The text encoder's language layers: auto (int8 when there is an int8
+    /// tree: `--encoder-int8` or `<model-dir>/text_encoder_int8`, from `ltx
+    /// quantize-encoder`; else bf16), bf16, or int8 (the tree, else
+    /// `text_encoder/` quantized at load to the same codes).
+    #[arg(long, value_enum, default_value = "auto")]
+    pub encoder_weights: crate::models::EncoderWeights,
+    /// The int8 text encoder tree (default `<model-dir>/text_encoder_int8`).
+    #[arg(long)]
+    pub encoder_int8: Option<PathBuf>,
+    /// native | int8 for the text connectors' block linears (a
+    /// `connectors/` written by `ltx quantize` is read as stored).
+    #[arg(long, default_value = "native")]
+    pub connector_weights: String,
     /// 8-bit attention on the video self-attention: off | qk8 (INT8 Q·Kᵀ) |
     /// pv8 (and FP8 P·V). Opt-in; changes the sample.
     #[arg(long, default_value = "off")]
@@ -403,6 +416,21 @@ impl RunArgs {
             upsampler,
             transformer_dir: self.transformer_dir.clone(),
             lora: self.lora.clone(),
+            text: self.text_weights()?,
+        })
+    }
+
+    /// `--encoder-weights`, `--encoder-int8`, `--connector-weights`.
+    pub(crate) fn text_weights(&self) -> Result<crate::models::TextWeights> {
+        let connectors = match self.connector_weights.as_str() {
+            "native" => WeightQuant::Native,
+            "int8" => WeightQuant::Int8,
+            o => anyhow::bail!("--connector-weights {o}: native | int8"),
+        };
+        Ok(crate::models::TextWeights {
+            encoder: self.encoder_weights,
+            encoder_int8: self.encoder_int8.clone(),
+            connectors,
         })
     }
 

@@ -156,7 +156,8 @@ State and invariants only; the reasoning is in `docs/design.md`.
   (`fixtures_schedule.py`); guidance at the pipeline defaults (CFG 3 / 7,
   STG 1 / 1 at block 28, modality 3 / 3, rescale 0.7 / 0.7, video / audio),
   30 steps, `DEFAULT_NEGATIVE_PROMPT`: up to 4 DiT forwards per step.
-- CLI: `ltx check | plan | generate | chain | ic | hdr | dfr | decode`;
+- CLI: `ltx check | plan | generate | chain | ic | hdr | dfr | decode |
+  quantize | quantize-encoder`;
   `--synthetic` runs the tiny
   configs on synthetic weights through the whole path
   (`crates/ltx-cli/tests/synthetic.rs`). `chain` needs clips of at least
@@ -205,6 +206,26 @@ State and invariants only; the reasoning is in `docs/design.md`.
   with `LTX_CUDA_NO_PIN=1` (`docs/runs/2026-12-10-runpod-pro6000-lazy-steps`; two runs of that recipe differ
   from each other at 21 dB, so it cannot be compared bytewise); 214 / 214
   checks.
+- Stored int8 / int4 weights (h3-rs's `quantize` / `quantize-encoder`):
+  `ltx quantize --model-dir M --weights int8|int4[-hqq][-gN][-ffn] --out O`
+  writes `O/transformer/` (block linears by `WeightQuant::for_layer_key`)
+  and `O/connectors/` (`--connector-weights int8`: the stacks' q / k / v /
+  out / FFN; gate logits and the permuted input projections as stored);
+  `ltx quantize-encoder --model-dir M` writes `M/text_encoder_int8/`, a
+  complete Gemma with the language layers' seven linears int8 (embeddings
+  stay bf16). Codes are `<key>.weight.q8` / `.q4` + `.scale` [+ `.zero`]
+  under the Diffusers names, every other tensor in its source dtype (bit
+  for bit), 4 GB shards + index, written as `.partial` and renamed.
+  A stored file decides its own format: `--weights` / `--connector-weights`
+  never re-quantize it (a note is printed). `generate`'s
+  `--encoder-weights auto` reads `text_encoder_int8/` (or `--encoder-int8`)
+  when present, else `text_encoder/`; `int8` without a tree quantizes at
+  load (`gemma::text_format`, `linear::load_as`). Every placement gives
+  the same bits as quantizing the bf16 at load
+  (`crates/ltx-text/tests/stored_quant.rs`: DiT int8 / int4-hqq-g64 /
+  int4-g32 / int4-…-ffn, connectors, Gemma resident and streamed).
+  Not yet run on real weights; the R2 / volume trees `ltx25-int8` /
+  `ltx25-int4` are not published yet (`scripts/runpod/quantize-ltx25.sh`).
 - No speed claim without a measurement on named hardware (card, driver,
   power limit) recorded under `docs/runs/`.
 - Weights live in R2 (`fv-weights`) / the EU volume per fastvideo-rs's

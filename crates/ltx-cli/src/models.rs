@@ -141,6 +141,52 @@ pub struct LoadArgs {
     /// LoRAs merged into the DiT and the text connectors at load (LTX
     /// original-format or Diffusers PEFT files) at their strengths.
     pub lora: Vec<(PathBuf, f32)>,
+    /// The text encoder's and the connectors' formats.
+    pub text: TextWeights,
+}
+
+/// The text encoder's language-layer format (`--encoder-weights`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum EncoderWeights {
+    /// int8 when there is an int8 tree (`--encoder-int8`, or
+    /// `<model-dir>/text_encoder_int8` from `ltx quantize-encoder`), else the
+    /// checkpoint's bf16.
+    #[default]
+    Auto,
+    Bf16,
+    /// The int8 tree when there is one, else `text_encoder/` quantized at
+    /// load (the same codes).
+    Int8,
+}
+
+/// How the text side is stored and loaded.
+#[derive(Clone, Debug, Default)]
+pub struct TextWeights {
+    pub encoder: EncoderWeights,
+    /// `--encoder-int8` (default `<model-dir>/text_encoder_int8`).
+    pub encoder_int8: Option<PathBuf>,
+    /// The connectors' block linears when `connectors/` stores them plain
+    /// (native or int8; a stored file decides its own).
+    pub connectors: WeightQuant,
+}
+
+/// The text encoder directory and the format its unstored linears load in.
+pub fn text_encoder_dir(root: &Path, t: &TextWeights) -> Result<(PathBuf, WeightQuant)> {
+    let tree = match &t.encoder_int8 {
+        Some(d) if !d.is_dir() => bail!("--encoder-int8 {}: not a directory", d.display()),
+        Some(d) => Some(d.clone()),
+        None => Some(root.join("text_encoder_int8")).filter(|d| d.is_dir()),
+    };
+    let bf16 = root.join("text_encoder");
+    Ok(match (t.encoder, tree) {
+        (EncoderWeights::Bf16, _) if t.encoder_int8.is_some() => {
+            bail!("--encoder-int8 with --encoder-weights bf16")
+        }
+        (EncoderWeights::Bf16, _) => (bf16, WeightQuant::Native),
+        (EncoderWeights::Int8 | EncoderWeights::Auto, Some(d)) => (d, WeightQuant::Int8),
+        (EncoderWeights::Int8, None) => (bf16, WeightQuant::Int8),
+        (EncoderWeights::Auto, None) => (bf16, WeightQuant::Native),
+    })
 }
 
 /// The `component` halves of `--lora` files.
@@ -210,9 +256,13 @@ pub fn load<B: Backend>(be: &B, a: &LoadArgs) -> Result<Loaded<B>> {
         } else {
             (None, None)
         };
-        let gemma = Gemma::load(be, &s, GemmaConfig::tiny(), WeightQuant::Native, true)?;
+        let te_quant = match a.text.encoder {
+            EncoderWeights::Int8 => WeightQuant::Int8,
+            _ => WeightQuant::Native,
+        };
+        let gemma = Gemma::load(be, &s, GemmaConfig::tiny(), te_quant, true)?;
         let connectors = with_lora(&s, &cl, "connectors", |w| {
-            Connectors::load(be, w, ConnectorsConfig::tiny())
+            Connectors::load_as(be, w, ConnectorsConfig::tiny(), a.text.connectors)
         })?;
         let upsampler = match a.upsampler {
             true => Some(LatentUpsampler::load(
@@ -253,12 +303,11 @@ pub fn load<B: Backend>(be: &B, a: &LoadArgs) -> Result<Loaded<B>> {
         adapters(&a.lora, "connectors")?,
     );
     let dit_cfg = LtxDitConfig::from_json(&json_in(&tdir)?)?;
-    let dit = with_lora(
-        &SafetensorsDir::open(&tdir).with_context(|| format!("open {}", tdir.display()))?,
-        &dl,
-        "transformer",
-        |w| LtxDit::load(be, dit_cfg, w, &LoadOptions { quant: a.quant }),
-    )?;
+    let tsrc = SafetensorsDir::open(&tdir).with_context(|| format!("open {}", tdir.display()))?;
+    eprintln!("transformer: {}", stored_format(&tsrc, a.quant));
+    let dit = with_lora(&tsrc, &dl, "transformer", |w| {
+        LtxDit::load(be, dit_cfg, w, &LoadOptions { quant: a.quant })
+    })?;
     eprintln!(
         "transformer ({}) loaded in {:.1}s",
         tdir.display(),
@@ -287,7 +336,8 @@ pub fn load<B: Backend>(be: &B, a: &LoadArgs) -> Result<Loaded<B>> {
     } else {
         (None, None)
     };
-    let te = dir(root, "text_encoder")?;
+    let (te_dir, te_quant) = text_encoder_dir(root, &a.text)?;
+    let te = SafetensorsDir::open(&te_dir).with_context(|| format!("open {}", te_dir.display()))?;
     // Layers are read per prompt unless LTX_TEXT_RESIDENT=1 (23.9 GB in bf16).
     // Resident when the device has room for the layers plus a reserve for
     // activations and the VAE decode (`auto`, as h3-rs's encoder placement);
@@ -307,19 +357,23 @@ pub fn load<B: Backend>(be: &B, a: &LoadArgs) -> Result<Loaded<B>> {
             .is_some_and(|free| free as u64 >= need + reserve),
     };
     eprintln!(
-        "text encoder: {} ({:.1} GB; device free {})",
+        "text encoder: {} {} ({}, {:.1} GB; device free {})",
+        te_dir.display(),
         if resident {
             "resident"
         } else {
             "streamed per prompt"
         },
+        stored_format(&te, te_quant),
         need as f64 / 1e9,
         be.memory_free()
             .map_or("unknown".into(), |f| format!("{:.1} GB", f as f64 / 1e9))
     );
-    let gemma = Gemma::open(be, &te, GemmaConfig::ltx25(), WeightQuant::Native, resident)?;
-    let connectors = with_lora(&dir(root, "connectors")?, &cl, "connectors", |w| {
-        Connectors::load(be, w, ConnectorsConfig::ltx25())
+    let gemma = Gemma::open(be, &te, GemmaConfig::ltx25(), te_quant, resident)?;
+    let cdir = dir(root, "connectors")?;
+    eprintln!("connectors: {}", stored_format(&cdir, a.text.connectors));
+    let connectors = with_lora(&cdir, &cl, "connectors", |w| {
+        Connectors::load_as(be, w, ConnectorsConfig::ltx25(), a.text.connectors)
     })?;
     let upsampler = match a.upsampler {
         true => {
@@ -372,6 +426,27 @@ pub fn load<B: Backend>(be: &B, a: &LoadArgs) -> Result<Loaded<B>> {
     })
 }
 
+/// What a component directory's linears load as: the format an `ltx
+/// quantize` / `quantize-encoder` file names in its metadata (it is read as
+/// stored; `--weights` and the like do not re-quantize it), else `asked`.
+pub fn stored_format(src: &SafetensorsDir, asked: WeightQuant) -> String {
+    match src.metadata("ltx.weights") {
+        Some(w) if src.metadata("ltx.format").as_deref() == Some("quant/1") => {
+            if asked.is_quantized() && asked.to_string() != w {
+                eprintln!(
+                    "note: {} stores {w}; the stored codes are used, not {asked}",
+                    src.files()
+                        .first()
+                        .and_then(|f| f.parent())
+                        .map_or("the checkpoint".into(), |p| p.display().to_string())
+                );
+            }
+            format!("stored {w}")
+        }
+        _ => format!("{asked} at load"),
+    }
+}
+
 /// A second DiT (and, when the adapters have a connectors half, second
 /// connectors) with `lora` merged: the DFR detailing pass's model, beside
 /// the plain DiT the other passes run.
@@ -420,7 +495,7 @@ pub fn load_detailer<B: Backend>(
             &dir(root, "connectors")?,
             &cl,
             "connectors",
-            |w| Connectors::load(be, w, ConnectorsConfig::ltx25()),
+            |w| Connectors::load_as(be, w, ConnectorsConfig::ltx25(), a.text.connectors),
         )?),
     };
     Ok((dit, conn))

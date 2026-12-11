@@ -33,6 +33,11 @@ pub trait WeightSource {
     fn stored(&self, _key: &str) -> Result<Option<Stored>> {
         Ok(None)
     }
+    /// The stored dtype of a plain tensor, when the source knows it (an
+    /// export copies such tensors bit for bit).
+    fn dtype(&self, _name: &str) -> Option<safetensors::Dtype> {
+        None
+    }
     /// Whether the linear `key` (no `.weight`) is present, plain or quantized.
     fn has_linear(&self, key: &str) -> bool {
         self.contains(&format!("{key}.weight"))
@@ -327,6 +332,10 @@ impl WeightSource for SafetensorsDir {
         Ok(self.raw(name)?.1)
     }
 
+    fn dtype(&self, name: &str) -> Option<safetensors::Dtype> {
+        self.raw(name).ok().map(|r| r.0)
+    }
+
     fn stored(&self, key: &str) -> Result<Option<Stored>> {
         use safetensors::Dtype;
         let f32s = |name: &str| -> Result<(Vec<usize>, Vec<f32>)> {
@@ -452,6 +461,9 @@ impl<S: WeightSource> WeightSource for Remapped<S> {
     }
     fn stored(&self, key: &str) -> Result<Option<Stored>> {
         self.inner.stored(&(self.map)(key))
+    }
+    fn dtype(&self, name: &str) -> Option<safetensors::Dtype> {
+        self.inner.dtype(&(self.map)(name))
     }
 }
 

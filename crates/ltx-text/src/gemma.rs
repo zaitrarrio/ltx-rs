@@ -169,6 +169,72 @@ pub fn manifest(cfg: &GemmaConfig) -> Manifest {
     m
 }
 
+/// The language layers' linear format for `quant`: the checkpoint's
+/// precision, or int8 weight-only ([`ltx_core::quant::Q8`], the same codes
+/// as a [`write_int8_tree`] tree, which is read as it is stored whatever
+/// `quant` says).
+pub fn text_format(quant: WeightQuant) -> Result<WeightQuant> {
+    match quant {
+        WeightQuant::Native | WeightQuant::Int8 => Ok(quant),
+        q => Err(Error::Config(format!(
+            "text encoder weights: native or int8, not {q}"
+        ))),
+    }
+}
+
+/// Whether manifest name `name` (no `.weight`) is a language-layer linear
+/// (the ones int8 quantizes).
+pub fn is_layer_linear(key: &str) -> bool {
+    key.starts_with(&format!("{LM}.layers."))
+        && [
+            ".self_attn.q_proj",
+            ".self_attn.k_proj",
+            ".self_attn.v_proj",
+            ".self_attn.o_proj",
+            ".mlp.gate_proj",
+            ".mlp.up_proj",
+            ".mlp.down_proj",
+        ]
+        .iter()
+        .any(|s| key.ends_with(s))
+}
+
+/// Write the text path of `src` (every [`manifest`] tensor) to `out` with the
+/// language layers' linears as int8 codes (`<key>.weight.q8` + `.scale`,
+/// [`ltx_core::export`]) and everything else as stored (the bf16 embedding
+/// table stays bf16): a complete text encoder `Gemma::open` reads instead of
+/// `text_encoder/`, half the bytes, bit-identical to `--encoder-weights int8`
+/// at load. `on_tensor(name, bytes so far)` reports progress.
+pub fn write_int8_tree(
+    src: &dyn WeightSource,
+    cfg: &GemmaConfig,
+    out: &std::path::Path,
+    shard_bytes: usize,
+    on_tensor: &mut dyn FnMut(&str, usize),
+) -> Result<usize> {
+    use ltx_core::export::{ShardWriter, quantize_with};
+    let meta = std::collections::HashMap::from([
+        ("ltx.format".to_string(), "quant/1".to_string()),
+        ("ltx.weights".to_string(), "int8".to_string()),
+        ("ltx.variant".to_string(), "text_encoder".to_string()),
+    ]);
+    let mut w = ShardWriter::new(out, "model", shard_bytes, meta)?;
+    let fmt = |k: &str| {
+        if is_layer_linear(k) {
+            WeightQuant::Int8
+        } else {
+            WeightQuant::Native
+        }
+    };
+    quantize_with(src, &manifest(cfg), &fmt, None, &mut |t| {
+        let name = t.0.clone();
+        w.push(t)?;
+        on_tensor(&name, w.bytes());
+        Ok(())
+    })?;
+    w.finish()
+}
+
 /// The embedding table on the host (only `n` rows per prompt are read).
 pub enum EmbedTable {
     F32(Vec<f32>),
@@ -215,7 +281,8 @@ impl<B: Backend> Layer<B> {
         if has_v {
             qkv_keys.push(vv.as_str());
         }
-        let lin = |keys: &[&str]| linear::load(be, src, shapes, keys, false, quant, &[]);
+        let fmt = text_format(quant)?;
+        let lin = |keys: &[&str]| linear::load_as(be, src, shapes, keys, false, fmt);
         let sq = (hd as f32).sqrt();
         let q_norm: Vec<f32> = src
             .get(&format!("{p}.self_attn.q_norm.weight"), &[hd])?
@@ -310,6 +377,7 @@ impl<B: Backend> Gemma<B> {
         resident: bool,
         embed: EmbedTable,
     ) -> Result<Self> {
+        text_format(quant)?;
         let shapes = Self::check(src, &cfg)?;
         let scale = (cfg.hidden as f32).sqrt();
         // transformers casts the scale to the table's dtype.
