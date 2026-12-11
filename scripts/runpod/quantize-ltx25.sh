@@ -11,8 +11,9 @@
 #
 # Validation: one 832x480x49 clip from each tree against the same request
 # quantized at load from ltx25 (--weights … --connector-weights int8
-# --encoder-weights int8); the outputs must be byte-identical. Frames go to
-# $Q/frames-*.png.
+# --encoder-weights int8), within MIN_DB (default 25) dB PSNR: CUDA's
+# int8 / int4 path is not bit-reproducible run to run, so bytes cannot be
+# compared there. Frames go to $Q/frames-*.png.
 set -euxo pipefail
 Q=${Q:-/root/q}
 M=/w/ltx25
@@ -35,16 +36,24 @@ echo "trees made in $(( $(date +%s) - T0 ))s"
 
 P="a red fox trotting through fresh snow at dawn, soft light, the crunch of its steps"
 G="generate --prompt \"$P\" --width 832 --height 480 --frames 49 --seed 7"
+# PSNR (dB, average over Y/U/V and frames) between two .y4m clips.
+psnr() { ffmpeg -loglevel error -i "$1" -i "$2" -lavfi psnr=stats_file=- -f null - \
+  | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^psnr_avg:/) { split($i, a, ":"); s += a[2]; n++ }}
+         END { printf "%.2f\n", s / n }'; }
+# The CUDA int8 / int4 path is not deterministic run to run (the same command
+# twice: 30-32.5 dB apart, docs/runs/2026-12-11-runpod-pro6000-quantize-trees),
+# so stored against at-load is held to a PSNR band, not to bytes; the codes
+# themselves are bit-identical (crates/ltx-text/tests/stored_quant.rs).
+MIN_DB=${MIN_DB:-25}
+eval /w/ltx $G --model-dir $M --out $Q/bf16
+ffmpeg -loglevel error -y -i $Q/bf16.y4m -vf "select='not(mod(n\,16))'" -vsync 0 $Q/frames-bf16-%02d.png
 for spec in int8:int8 int4:int4-hqq-g64; do
   name=${spec%%:*}; w=${spec#*:}
   eval /w/ltx $G --model-dir $Q/ltx25-$name --out $Q/stored-$name
   eval /w/ltx $G --model-dir $M --weights $w --connector-weights int8 --encoder-weights int8 --out $Q/atload-$name
-  for ext in y4m wav; do
-    cmp $Q/stored-$name.$ext $Q/atload-$name.$ext && echo "$name $ext: byte-identical"
-  done
-  sha256sum $Q/stored-$name.* $Q/atload-$name.*
+  db=$(psnr $Q/stored-$name.y4m $Q/atload-$name.y4m)
+  echo "$name: stored vs at load $db dB; vs bf16: stored $(psnr $Q/stored-$name.y4m $Q/bf16.y4m), at load $(psnr $Q/atload-$name.y4m $Q/bf16.y4m) dB"
+  awk -v d="$db" -v m="$MIN_DB" 'BEGIN { exit !(d >= m) }' || { echo "FAIL: $name stored vs at load $db dB < $MIN_DB"; exit 1; }
   ffmpeg -loglevel error -y -i $Q/stored-$name.y4m -vf "select='not(mod(n\,16))'" -vsync 0 $Q/frames-$name-%02d.png
 done
-eval /w/ltx $G --model-dir $M --out $Q/bf16
-ffmpeg -loglevel error -y -i $Q/bf16.y4m -vf "select='not(mod(n\,16))'" -vsync 0 $Q/frames-bf16-%02d.png
 ls -la $Q

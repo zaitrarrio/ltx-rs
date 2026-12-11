@@ -224,8 +224,15 @@ State and invariants only; the reasoning is in `docs/design.md`.
   the same bits as quantizing the bf16 at load
   (`crates/ltx-text/tests/stored_quant.rs`: DiT int8 / int4-hqq-g64 /
   int4-g32 / int4-…-ffn, connectors, Gemma resident and streamed).
-  Not yet run on real weights; the R2 / volume trees `ltx25-int8` /
-  `ltx25-int4` are not published yet (`scripts/runpod/quantize-ltx25.sh`).
+  Real trees (`docs/runs/2026-12-11-runpod-pro6000-quantize-trees`,
+  `scripts/runpod/quantize-ltx25.sh`): R2 / volume `ltx25-int8` (DiT int8,
+  37 GB) and `ltx25-int4` (DiT int4-hqq-g64, 29 GB). Both are
+  self-contained for a distilled `generate` (connectors int8,
+  `text_encoder_int8/`, VAEs, vocoder, tokenizer). The stored int8 tree
+  loads in 25 s against 172 s quantizing at load; the clips are clean. The
+  CUDA int8 / int4 path is not bit-reproducible run to run (30-32.5 dB
+  between identical runs), so on CUDA stored against at-load is checked to
+  a PSNR band, not to bytes.
 - No speed claim without a measurement on named hardware (card, driver,
   power limit) recorded under `docs/runs/`.
 - Weights live in R2 (`fv-weights`) / the EU volume per fastvideo-rs's
