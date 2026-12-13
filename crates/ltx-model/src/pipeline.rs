@@ -14,7 +14,7 @@
 
 use crate::audio_vae::AudioVae;
 use crate::connectors::TextContext;
-use crate::dit::{DitInputs, LtxDit};
+use crate::dit::{DitInputs, LtxDit, Positions};
 use crate::latent_upsampler::LatentUpsampler;
 use crate::vae::{VideoVae, Vol};
 use crate::vocoder::Vocoder;
@@ -174,6 +174,16 @@ pub struct Extras {
     /// video noise is scaled by it, supplied audio latents re-noised to it.
     pub noise_scale: Option<f32>,
     pub audio_latents: Option<AudioLatents>,
+    /// Keep the video/audio latents resident on the device for the whole
+    /// denoise loop, updating them in place after each forward (the
+    /// `distilled-inplace` / `full-inplace` recipes). The default loop
+    /// uploads the latents and downloads the velocity every step and does
+    /// the Euler update on the host. Same sampler math; the conditioned-row
+    /// blend and the guidance accumulation are rearranged into `axpby`
+    /// updates, so results agree to f32 rounding, not bit for bit. The one
+    /// remaining host touch is the guidance rescale's standard deviations,
+    /// which download the two x0 buffers when rescale is on.
+    pub in_place: bool,
 }
 
 impl Default for Extras {
@@ -182,6 +192,7 @@ impl Default for Extras {
             motion_speed: 1.0,
             noise_scale: None,
             audio_latents: None,
+            in_place: false,
         }
     }
 }
@@ -366,6 +377,70 @@ pub fn rescale_cfg(g: &mut [f32], pos: &[f32], r: f32) {
     for x in g.iter_mut() {
         *x = r * (*x * ratio) + (1.0 - r) * *x;
     }
+}
+
+/// The multiplier [`rescale_cfg`] applies: `r·(std(pos) / std(g)) + (1 − r)`.
+fn rescale_factor(g: &[f32], pos: &[f32], r: f32) -> f32 {
+    let std = |v: &[f32]| {
+        let n = v.len() as f64;
+        let mean = v.iter().map(|&x| x as f64).sum::<f64>() / n;
+        (v.iter().map(|&x| (x as f64 - mean).powi(2)).sum::<f64>() / (n - 1.0).max(1.0)).sqrt()
+    };
+    let ratio = (std(pos) / std(g)) as f32;
+    r * ratio + (1.0 - r)
+}
+
+/// The denoise loop's tail, shared by the host and in-place loops: the
+/// `LTX_DUMP` write (when armed) and the [`Denoised`] result.
+#[allow(clippy::too_many_arguments)]
+fn denoised_out(
+    dump_path: Option<&std::path::Path>,
+    mut dump: Vec<(String, Vec<usize>, Vec<f32>)>,
+    x: Vec<f32>,
+    xa: Vec<f32>,
+    latent: (usize, usize, usize),
+    base_tokens: usize,
+    audio_frames: usize,
+    g: &Geometry,
+    shape: (usize, usize, usize),
+    sigmas: &[f32],
+) -> Result<Denoised> {
+    let (lf, lh, lw) = latent;
+    let (n, lc, la) = shape;
+    if let Some(p) = dump_path {
+        dump.push(("final_video".into(), vec![n, lc], x.clone()));
+        dump.push(("final_audio".into(), vec![audio_frames, la], xa.clone()));
+        let tensors: Vec<ltx_core::export::Tensor> = dump
+            .into_iter()
+            .map(|(k, sh, v)| {
+                (
+                    k,
+                    safetensors::Dtype::F32,
+                    sh,
+                    ltx_core::export::f32_bytes(&v),
+                )
+            })
+            .collect();
+        let meta = [
+            ("latent".to_string(), format!("{lf},{lh},{lw}")),
+            ("fps".to_string(), g.fps.to_string()),
+            ("frames".to_string(), g.frames.to_string()),
+            ("width".to_string(), g.width.to_string()),
+            ("height".to_string(), g.height.to_string()),
+            ("audio_frames".to_string(), audio_frames.to_string()),
+            ("sigmas".to_string(), format!("{sigmas:?}")),
+        ]
+        .into_iter()
+        .collect();
+        ltx_core::export::write(p, &tensors, meta)?;
+    }
+    Ok(Denoised {
+        latents: x,
+        audio: xa,
+        latent,
+        base_tokens,
+        audio_frames,
+    })
 }
 
 /// Decoded `[3, F, H, W]` in `[-1, 1]` → u8 frames (`(x/2 + 0.5)` clamped,
@@ -632,6 +707,35 @@ impl<B: Backend> Pipeline<B> {
                 )));
             }
         }
+        if ex.in_place {
+            let (x, xa) = self.denoise_resident(
+                be,
+                ctx,
+                req,
+                &plan,
+                &pos,
+                &clean,
+                x,
+                xa,
+                guidance,
+                dump_path.is_some(),
+                &mut dump,
+                timings,
+                on_step,
+            );
+            return Ok(denoised_out(
+                dump_path.as_deref(),
+                dump,
+                x,
+                xa,
+                (lf, lh, lw),
+                plan.base_tokens,
+                na,
+                g,
+                (n, lc, la),
+                &req.schedule.sigmas,
+            )?);
+        }
         let steps = req.schedule.steps();
         for i in 0..steps {
             let ts = std::time::Instant::now();
@@ -761,40 +865,218 @@ impl<B: Backend> Pipeline<B> {
             on_step(i + 1, steps);
         }
 
-        if let Some(p) = &dump_path {
-            dump.push(("final_video".into(), vec![n, lc], x.clone()));
-            dump.push(("final_audio".into(), vec![na, la], xa.clone()));
-            let tensors: Vec<ltx_core::export::Tensor> = dump
-                .into_iter()
-                .map(|(k, sh, v)| {
-                    (
-                        k,
-                        safetensors::Dtype::F32,
-                        sh,
-                        ltx_core::export::f32_bytes(&v),
-                    )
-                })
-                .collect();
-            let meta = [
-                ("latent".to_string(), format!("{lf},{lh},{lw}")),
-                ("fps".to_string(), g.fps.to_string()),
-                ("frames".to_string(), g.frames.to_string()),
-                ("width".to_string(), g.width.to_string()),
-                ("height".to_string(), g.height.to_string()),
-                ("audio_frames".to_string(), na.to_string()),
-                ("sigmas".to_string(), format!("{:?}", req.schedule.sigmas)),
-            ]
-            .into_iter()
-            .collect();
-            ltx_core::export::write(p, &tensors, meta)?;
+        Ok(denoised_out(
+            dump_path.as_deref(),
+            dump,
+            x,
+            xa,
+            (lf, lh, lw),
+            plan.base_tokens,
+            na,
+            g,
+            (n, lc, la),
+            &req.schedule.sigmas,
+        )?)
+    }
+
+    /// The in-place variant of the denoise loop ([`Extras::in_place`]): the
+    /// latents are uploaded once, every forward reads the resident buffers
+    /// and the Euler update lands back in them via `axpby`; one download at
+    /// the end. Returns the final packed video/audio latents.
+    #[allow(clippy::too_many_arguments)]
+    fn denoise_resident(
+        &self,
+        be: &B,
+        ctx: &TextContext<B>,
+        req: &Request<'_, B>,
+        plan: &ConditionPlan,
+        pos: &Positions<B>,
+        clean: &[f32],
+        x: Vec<f32>,
+        xa: Vec<f32>,
+        guidance: Option<&Guidance<'_, B>>,
+        dump: bool,
+        dump_out: &mut Vec<(String, Vec<usize>, Vec<f32>)>,
+        timings: &mut Timings,
+        on_step: &mut dyn FnMut(usize, usize),
+    ) -> (Vec<f32>, Vec<f32>) {
+        let cfg = &self.dit.cfg;
+        let (lc, la) = (cfg.in_channels, cfg.audio_in_channels);
+        let n = plan.tokens();
+        let na = xa.len() / la;
+        let (nv, nau) = (n * lc, na * la);
+        let v_buf = be.upload(&x);
+        let a_buf = be.upload(&xa);
+        // Conditioned rows grouped into runs of equal mask: the blend
+        // correction is one pair of `axpby`s per run.
+        let mut runs: Vec<(usize, usize, f32)> = Vec::new();
+        for (r, &m) in plan.mask.iter().enumerate() {
+            if m == 0.0 {
+                continue;
+            }
+            match runs.last_mut() {
+                Some((_, end, last)) if *end == r && *last == m => *end = r + 1,
+                _ => runs.push((r, r + 1, m)),
+            }
         }
-        Ok(Denoised {
-            latents: x,
-            audio: xa,
-            latent: (lf, lh, lw),
-            base_tokens: plan.base_tokens,
-            audio_frames: na,
-        })
+        let clean_buf = (!runs.is_empty()).then(|| be.upload(clean));
+        // Guidance scratch: guided x0, the conditional x0 it is measured
+        // against, and one term's x0.
+        let scratch = guidance.map(|_| {
+            (
+                be.alloc(nv),
+                be.alloc(nau),
+                be.alloc(nv),
+                be.alloc(nau),
+                be.alloc(nv),
+                be.alloc(nau),
+            )
+        });
+        let steps = req.schedule.steps();
+        for i in 0..steps {
+            let ts = std::time::Instant::now();
+            let (s, s_next) = req.schedule.step(i);
+            let dt = s_next - s;
+            let t = s * TIMESTEP_SCALE;
+            let tv = plan.timesteps(t);
+            let forward = |c: &TextContext<B>, isolate: bool, stg: &[usize]| {
+                self.dit.forward(
+                    be,
+                    &DitInputs {
+                        video: &v_buf,
+                        audio: &a_buf,
+                        ctx_video: &c.video,
+                        ctx_audio: &c.audio,
+                        text_rows: c.seq_len,
+                        audio_text_rows: c.seq_len,
+                        video_timestep: &tv,
+                        audio_timestep: &[t],
+                        sigma: t,
+                        audio_sigma: t,
+                        use_cross_timestep: true,
+                        isolate_modalities: isolate,
+                        keyframes: None,
+                        stg_blocks: stg,
+                        pos,
+                    },
+                )
+            };
+            let (vv, va) = forward(ctx, false, &[]);
+            if dump && i == 0 {
+                dump_out.push((
+                    "x0_video".into(),
+                    vec![n, lc],
+                    be.download(&v_buf)[..nv].to_vec(),
+                ));
+                dump_out.push((
+                    "x0_audio".into(),
+                    vec![na, la],
+                    be.download(&a_buf)[..nau].to_vec(),
+                ));
+                dump_out.push((
+                    "v0_video".into(),
+                    vec![n, lc],
+                    be.download(&vv)[..nv].to_vec(),
+                ));
+                dump_out.push((
+                    "v0_audio".into(),
+                    vec![na, la],
+                    be.download(&va)[..nau].to_vec(),
+                ));
+                dump_out.push(("t0_video".into(), vec![n], tv.clone()));
+            }
+            match (guidance, &scratch) {
+                (Some(g), Some((gv, ga, pv, pa, tmp_v, tmp_a))) => {
+                    let gs = &g.scales;
+                    // Guided x0 on the device, as the host loop: deltas
+                    // `(scale − 1)·(cond − uncond)` for CFG and modality,
+                    // `scale·(cond − perturbed)` for STG.
+                    be.copy(&v_buf, 0, gv, 0, nv);
+                    be.axpby(gv, 0, 1.0, &vv, 0, -s, nv);
+                    be.copy(&a_buf, 0, ga, 0, nau);
+                    be.axpby(ga, 0, 1.0, &va, 0, -s, nau);
+                    be.copy(gv, 0, pv, 0, nv);
+                    be.copy(ga, 0, pa, 0, nau);
+                    let term = |uv: &B::Buf, ua: &B::Buf, kv: f32, ka: f32| {
+                        be.copy(&v_buf, 0, tmp_v, 0, nv);
+                        be.axpby(tmp_v, 0, 1.0, uv, 0, -s, nv);
+                        be.axpby(gv, 0, 1.0, pv, 0, kv, nv);
+                        be.axpby(gv, 0, 1.0, tmp_v, 0, -kv, nv);
+                        be.copy(&a_buf, 0, tmp_a, 0, nau);
+                        be.axpby(tmp_a, 0, 1.0, ua, 0, -s, nau);
+                        be.axpby(ga, 0, 1.0, pa, 0, ka, nau);
+                        be.axpby(ga, 0, 1.0, tmp_a, 0, -ka, nau);
+                    };
+                    if gs.do_cfg() {
+                        let (uv, ua) = forward(g.negative.expect("checked"), false, &[]);
+                        term(&uv, &ua, gs.cfg - 1.0, gs.audio_cfg - 1.0);
+                    }
+                    if gs.do_stg() {
+                        let (sv, sa) = forward(ctx, false, &gs.stg_blocks);
+                        term(&sv, &sa, gs.stg, gs.audio_stg);
+                    }
+                    if gs.do_modality() {
+                        let (mv, ma) = forward(ctx, true, &[]);
+                        term(&mv, &ma, gs.modality - 1.0, gs.audio_modality - 1.0);
+                    }
+                    // The rescale's standard deviations are the one host
+                    // touch left in this loop (no device reduction op).
+                    if gs.rescale > 0.0 {
+                        let scale = rescale_factor(
+                            &be.download(gv)[..nv],
+                            &be.download(pv)[..nv],
+                            gs.rescale,
+                        );
+                        be.axpby(gv, 0, scale, pv, 0, 0.0, nv);
+                    }
+                    if gs.audio_rescale > 0.0 {
+                        let scale = rescale_factor(
+                            &be.download(ga)[..nau],
+                            &be.download(pa)[..nau],
+                            gs.audio_rescale,
+                        );
+                        be.axpby(ga, 0, scale, pa, 0, 0.0, nau);
+                    }
+                    // Euler through the guided x0, with the conditioning
+                    // blend folded in: unconditioned rows take
+                    // `x·(1 + dt/σ) − (dt/σ)·x0`; a row with mask m needs
+                    // a further `(dt·m/σ)·(x0 − clean)`.
+                    let k = dt / s;
+                    be.axpby(&v_buf, 0, 1.0 + k, gv, 0, -k, nv);
+                    if let Some(clean_buf) = &clean_buf {
+                        for &(r0, r1, m) in &runs {
+                            let (off, len) = (r0 * lc, (r1 - r0) * lc);
+                            be.axpby(&v_buf, off, 1.0, gv, off, k * m, len);
+                            be.axpby(&v_buf, off, 1.0, clean_buf, off, -k * m, len);
+                        }
+                    }
+                    be.axpby(&a_buf, 0, 1.0 + k, ga, 0, -k, nau);
+                }
+                _ => {
+                    // `x += dt·v`, then the conditioned rows' correction:
+                    // the host loop's blend is, rearranged,
+                    // `x + dt·v + (dt·m/σ)·(x − σ·v − clean)`, and with
+                    // the base step already applied `x − σ·v` is
+                    // `x_base − σ'·v`.
+                    be.axpby(&v_buf, 0, 1.0, &vv, 0, dt, nv);
+                    if let Some(clean_buf) = &clean_buf {
+                        for &(r0, r1, m) in &runs {
+                            let (off, len) = (r0 * lc, (r1 - r0) * lc);
+                            let k = dt * m / s;
+                            be.axpby(&v_buf, off, 1.0 + k, &vv, off, -k * s_next, len);
+                            be.axpby(&v_buf, off, 1.0, clean_buf, off, -k, len);
+                        }
+                    }
+                    be.axpby(&a_buf, 0, 1.0, &va, 0, dt, nau);
+                }
+            }
+            timings.steps_s.push(ts.elapsed().as_secs_f64());
+            on_step(i + 1, steps);
+        }
+        (
+            be.download(&v_buf)[..nv].to_vec(),
+            be.download(&a_buf)[..nau].to_vec(),
+        )
     }
 
     /// The model card's two-stage recipe as strobe runs it (`ltx25_eval.py`
@@ -865,6 +1147,7 @@ impl<B: Backend> Pipeline<B> {
             }),
             extras: Extras {
                 motion_speed: req.extras.motion_speed,
+                in_place: req.extras.in_place,
                 ..Extras::default()
             },
         };
@@ -895,6 +1178,7 @@ impl<B: Backend> Pipeline<B> {
             }),
             extras: Extras {
                 motion_speed: req.extras.motion_speed,
+                in_place: req.extras.in_place,
                 ..Extras::default()
             },
         };
