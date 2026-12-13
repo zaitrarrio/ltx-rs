@@ -97,6 +97,11 @@ fn serve_loads_once_and_makes_clip_after_clip() {
         "{info}"
     );
     assert!(info["load_s"].as_f64().unwrap() >= 0.0);
+    assert_eq!(
+        (info["ready"].as_bool(), info["error"].is_null()),
+        (Some(true), true),
+        "{info}"
+    );
 
     // The command line's defaults.
     let (code, a) = http(

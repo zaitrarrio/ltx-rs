@@ -7,8 +7,8 @@
 //! `--seed`, `--width`, `--height`, `--frames`, `--fps` are the defaults of a request that leaves
 //! them out.
 //!
-//! - `GET /api/info`: `{engine, version, state: loading | ready | failed, busy, jobs_done,
-//!   load_s, defaults}`.
+//! - `GET /api/info`: `{engine, version, state: loading | ready | failed, ready, error, busy,
+//!   jobs_done, load_s, defaults}`.
 //! - `POST /api/generate` with a JSON object `{out, prompt?, seed?, width?, height?, frames?,
 //!   fps?}`: runs the clip and answers when it is written, `{out, y4m, wav?, width, height,
 //!   frames, fps, steps, seed, seconds: {prompt, denoise, decode, audio, total}}`. `out` is a
@@ -205,6 +205,8 @@ fn info(st: &Mutex<Status>, base: &RunArgs) -> Value {
         "engine": "ltx",
         "version": env!("CARGO_PKG_VERSION"),
         "state": s.state,
+        // h3 / fastwan serve's field, for a supervisor that probes all three alike.
+        "ready": s.state == "ready",
         "error": s.error,
         "load_s": s.load_s,
         "busy": s.busy,
