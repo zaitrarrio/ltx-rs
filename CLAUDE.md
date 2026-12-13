@@ -156,12 +156,26 @@ State and invariants only; the reasoning is in `docs/design.md`.
   (`fixtures_schedule.py`); guidance at the pipeline defaults (CFG 3 / 7,
   STG 1 / 1 at block 28, modality 3 / 3, rescale 0.7 / 0.7, video / audio),
   30 steps, `DEFAULT_NEGATIVE_PROMPT`: up to 4 DiT forwards per step.
-- CLI: `ltx check | plan | generate | chain | ic | hdr | dfr | decode |
+- CLI: `ltx check | plan | generate | serve | chain | ic | hdr | dfr | decode |
   quantize | quantize-encoder`;
   `--synthetic` runs the tiny
   configs on synthetic weights through the whole path
   (`crates/ltx-cli/tests/synthetic.rs`). `chain` needs clips of at least
   two overlaps when audio is on (the stitcher's sync contract).
+- `ltx serve` (`crates/ltx-cli/src/serve.rs`): `generate`'s models loaded
+  once, then one clip per request (`run::clip` is the part of `generate`
+  after the load, shared by both). `GET /api/info` (`state: loading | ready
+  | failed`, listening before the load), `POST /api/generate {out, prompt?,
+  seed?, width?, height?, frames?, fps?}` answering when `<out-dir>/<out>
+  .y4m` (+ `.wav`) is written; the flags that decide what is loaded are the
+  process's, the per-clip ones a request's defaults. One clip at a time, in
+  order; a failed clip is a 500 and the server stays up. Text-to-video
+  (+ audio) only: no `--cond`, two-stage, diffusion decoder or
+  `--enhance-prompt`. For a supervisor on the same host (fastvideo-studio's
+  pod): loopback by default, `out` confined to `--out-dir`, requests with
+  an `Origin` or a non-JSON body refused. On the synthetic CPU stack the
+  same request gives the same bytes on a later job
+  (`crates/ltx-cli/tests/serve.rs`); not run on a GPU or on real weights.
 - The reference is diffusers 0.43.0's `pipelines/ltx2` +
   `models/transformers/transformer_ltx2.py` + `autoencoder_kl_ltx2*.py`, and
   transformers' Gemma 4 for the text encoder. Every model module is held to
