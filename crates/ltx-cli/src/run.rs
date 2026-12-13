@@ -88,7 +88,10 @@ pub struct RunArgs {
     /// distilled (unguided, the 8 distilled sigmas) or full (the full / SFT
     /// transformer: shifted `--steps` ladder and diffusers' guidance
     /// defaults). auto: full when `--transformer-dir` ends in
-    /// `transformer_full`, else distilled.
+    /// `transformer_full`, else distilled. The `-inplace` variants
+    /// (distilled-inplace, full-inplace) run the same recipes with the
+    /// latents resident on the device, updated in place after each forward
+    /// instead of round-tripping to the host every step.
     #[arg(long, value_enum, default_value = "auto")]
     pub recipe: Recipe,
     /// The DiT directory to load instead of `<model-dir>/transformer`
@@ -164,14 +167,18 @@ pub enum Recipe {
     Auto,
     Distilled,
     Full,
+    /// Distilled, latents resident on the device (in-place Euler updates).
+    DistilledInplace,
+    /// Full, latents resident on the device (in-place Euler updates).
+    FullInplace,
 }
 
 impl RunArgs {
     /// The full (SFT) transformer's recipe?
     pub(crate) fn full(&self) -> bool {
         match self.recipe {
-            Recipe::Full => true,
-            Recipe::Distilled => false,
+            Recipe::Full | Recipe::FullInplace => true,
+            Recipe::Distilled | Recipe::DistilledInplace => false,
             Recipe::Auto => self
                 .transformer_dir
                 .as_deref()
@@ -307,6 +314,7 @@ impl RunArgs {
     fn extras(&self) -> Extras {
         Extras {
             motion_speed: self.motion_speed,
+            in_place: matches!(self.recipe, Recipe::DistilledInplace | Recipe::FullInplace),
             ..Extras::default()
         }
     }

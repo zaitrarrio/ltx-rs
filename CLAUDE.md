@@ -156,6 +156,16 @@ State and invariants only; the reasoning is in `docs/design.md`.
   (`fixtures_schedule.py`); guidance at the pipeline defaults (CFG 3 / 7,
   STG 1 / 1 at block 28, modality 3 / 3, rescale 0.7 / 0.7, video / audio),
   30 steps, `DEFAULT_NEGATIVE_PROMPT`: up to 4 DiT forwards per step.
+- In-place variants (`--recipe distilled-inplace` / `full-inplace`,
+  `Extras::in_place`): the latents stay resident on the device for the
+  whole denoise loop and each forward's Euler update lands back in the
+  same buffers via `axpby` (conditioned-row blend and guidance
+  accumulation rearranged into per-mask-run corrections), instead of the
+  host loop's per-step upload/download. Same sampler math to f32
+  rounding; `tests/inplace_pipeline.rs` holds it against the host loop
+  (unguided conditioned + fully guided). The guidance rescale's standard
+  deviations still download the two x0 buffers (no device reduction op).
+  Two-stage propagates it to both stages.
 - CLI: `ltx check | plan | generate | serve | chain | ic | hdr | dfr | decode |
   quantize | quantize-encoder`;
   `--synthetic` runs the tiny
