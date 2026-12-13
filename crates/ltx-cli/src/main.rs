@@ -19,6 +19,7 @@ mod ic;
 mod media;
 mod models;
 mod run;
+mod serve;
 
 #[derive(Parser)]
 #[command(
@@ -185,6 +186,18 @@ enum Cmd {
         lora: Vec<String>,
         #[command(flatten)]
         dec: decode::DecoderArgs,
+    },
+    /// `generate`'s models loaded once, then one clip per HTTP request (`GET /api/info`, `POST
+    /// /api/generate {out, prompt?, seed?, width?, height?, frames?, fps?}`): the flags are
+    /// `generate`'s, the per-clip ones being a request's defaults. Text-to-video(+audio) only.
+    Serve {
+        #[command(flatten)]
+        run: run::RunArgs,
+        #[command(flatten)]
+        serve: serve::ServeArgs,
+        /// A LoRA `FILE[:STRENGTH]` merged at load; repeatable.
+        #[arg(long)]
+        lora: Vec<String>,
     },
     /// Decode an `LTX_DUMP` file's video latents with the diffusion decoder.
     Decode(decode::DecodeArgs),
@@ -720,6 +733,12 @@ fn main() -> Result<()> {
         Cmd::Hdr { args } => {
             let kind = resolve(args.backend);
             with_backend!(kind, |be| ic::hdr(&be, &args))
+        }
+        Cmd::Serve { run, serve, lora } => {
+            let mut run = run;
+            run.lora = lora.iter().map(|s| ic::file_strength(s)).collect();
+            let kind = resolve(run.backend);
+            with_backend!(kind, |be| serve::serve(&be, &run, &serve))
         }
         Cmd::Decode(a) => {
             let kind = resolve(a.backend);

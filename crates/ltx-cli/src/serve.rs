@@ -1,0 +1,451 @@
+//! `ltx serve`: the models of `ltx generate` loaded once, then one clip per HTTP request.
+//!
+//! `generate` loads the DiT, the text encoder, the VAEs and the vocoder for every clip; a host
+//! that makes clip after clip of one recipe (fastvideo-studio's pod) paid that load each time.
+//! `serve` takes `generate`'s flags: the ones that decide what is loaded (`--model-dir`,
+//! `--weights`, `--attn8`, `--recipe`, `--no-audio`, …) are fixed for the process, and `--prompt`,
+//! `--seed`, `--width`, `--height`, `--frames`, `--fps` are the defaults of a request that leaves
+//! them out.
+//!
+//! - `GET /api/info`: `{engine, version, state: loading | ready | failed, ready, error, busy,
+//!   jobs_done, load_s, defaults}`.
+//! - `POST /api/generate` with a JSON object `{out, prompt?, seed?, width?, height?, frames?,
+//!   fps?}`: runs the clip and answers when it is written, `{out, y4m, wav?, width, height,
+//!   frames, fps, steps, seed, seconds: {prompt, denoise, decode, audio, total}}`. `out` is a
+//!   relative name under `--out-dir` (no `..`): the clip is `<out-dir>/<out>.y4m` (+ `.wav`).
+//!   Requests run one at a time, in order.
+//!
+//! The listener is for a supervisor on the same host: it binds the address given (default
+//! loopback), answers no CORS preflight, and refuses a request that carries an `Origin` header or
+//! a body that is not `application/json`, so a web page cannot drive it. The models stay on the
+//! thread that loaded them; connections are read on their own threads and hand the job over.
+
+use crate::run::{self, CondOpts, RunArgs};
+use anyhow::{Context, Result, bail};
+use ltx_core::Backend;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+#[derive(clap::Args, Clone)]
+pub struct ServeArgs {
+    /// Address to listen on (loopback unless a supervisor needs otherwise).
+    #[arg(long, default_value = "127.0.0.1:7863")]
+    pub addr: String,
+    /// The directory every request's `out` is under.
+    #[arg(long)]
+    pub out_dir: PathBuf,
+}
+
+/// A request body over this is refused (a prompt is a few KiB).
+const MAX_BODY: usize = 64 << 10;
+const MAX_HEAD: usize = 16 << 10;
+
+#[derive(Default)]
+struct Status {
+    state: &'static str,
+    error: Option<String>,
+    load_s: Option<f64>,
+    busy: bool,
+    jobs_done: u64,
+}
+
+type Reply = mpsc::Sender<(u16, Value)>;
+
+/// `out` as a path under `dir`: relative, no `..`, no root, not empty.
+pub fn out_path(dir: &Path, out: &str) -> Result<PathBuf> {
+    let p = Path::new(out);
+    if out.is_empty() || !p.components().all(|c| matches!(c, Component::Normal(_))) {
+        bail!("out: a relative name under the server's --out-dir (no `..`), got {out:?}");
+    }
+    Ok(dir.join(p))
+}
+
+/// The run of one request: the command line's with the request's fields over it.
+pub fn request_args(base: &RunArgs, out_dir: &Path, body: &Value) -> Result<RunArgs> {
+    let Some(o) = body.as_object() else {
+        bail!("the body must be a JSON object");
+    };
+    let mut a = base.clone();
+    let uint = |k: &str| -> Result<Option<u64>> {
+        match o.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .map(Some)
+                .ok_or_else(|| anyhow::anyhow!("{k}: a non-negative integer")),
+        }
+    };
+    for k in o.keys() {
+        if !["out", "prompt", "seed", "width", "height", "frames", "fps"].contains(&k.as_str()) {
+            bail!("unknown field {k:?} (out, prompt, seed, width, height, frames, fps)");
+        }
+    }
+    let out = o
+        .get("out")
+        .and_then(Value::as_str)
+        .context("out: the clip's name under --out-dir")?;
+    a.out = out_path(out_dir, out)?;
+    match o.get("prompt") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(p)) => a.prompt = p.clone(),
+        Some(_) => bail!("prompt: a string"),
+    }
+    if let Some(v) = uint("seed")? {
+        a.seed = v;
+    }
+    if let Some(v) = uint("width")? {
+        a.width = Some(v as usize);
+    }
+    if let Some(v) = uint("height")? {
+        a.height = Some(v as usize);
+    }
+    if let Some(v) = uint("frames")? {
+        a.frames = Some(v as usize);
+    }
+    match o.get("fps") {
+        None | Some(Value::Null) => {}
+        Some(v) => {
+            let f = v
+                .as_f64()
+                .filter(|f| *f > 0.0 && *f <= 240.0)
+                .context("fps: in (0, 240]")?;
+            a.fps = f as f32;
+        }
+    }
+    // The canvas is checked before the job waits its turn.
+    a.geometry()?;
+    Ok(a)
+}
+
+fn respond(mut s: &TcpStream, code: u16, body: &Value) {
+    let reason = match code {
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        413 => "Payload Too Large",
+        503 => "Service Unavailable",
+        _ => "Internal Server Error",
+    };
+    let text = body.to_string();
+    let _ = write!(
+        s,
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        text.len()
+    );
+    let _ = s.flush();
+}
+
+struct Head {
+    method: String,
+    path: String,
+    length: usize,
+    json: bool,
+    origin: bool,
+}
+
+fn read_head(r: &mut BufReader<&TcpStream>) -> Result<Head> {
+    let mut line = String::new();
+    let mut total = 0usize;
+    r.read_line(&mut line)?;
+    total += line.len();
+    let mut parts = line.split_whitespace();
+    let (Some(method), Some(path)) = (parts.next(), parts.next()) else {
+        bail!("not an HTTP request");
+    };
+    let mut h = Head {
+        method: method.to_string(),
+        path: path.split('?').next().unwrap_or(path).to_string(),
+        length: 0,
+        json: false,
+        origin: false,
+    };
+    loop {
+        let mut l = String::new();
+        if r.read_line(&mut l)? == 0 {
+            bail!("the request ended inside its headers");
+        }
+        total += l.len();
+        if total > MAX_HEAD {
+            bail!("headers over {MAX_HEAD} bytes");
+        }
+        let l = l.trim_end();
+        if l.is_empty() {
+            break;
+        }
+        let Some((k, v)) = l.split_once(':') else {
+            continue;
+        };
+        let v = v.trim();
+        match k.trim().to_ascii_lowercase().as_str() {
+            "content-length" => h.length = v.parse().context("Content-Length")?,
+            "content-type" => {
+                h.json = v
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("application/json")
+            }
+            "origin" => h.origin = true,
+            _ => {}
+        }
+    }
+    Ok(h)
+}
+
+fn info(st: &Mutex<Status>, base: &RunArgs) -> Value {
+    let s = st.lock().unwrap();
+    json!({
+        "engine": "ltx",
+        "version": env!("CARGO_PKG_VERSION"),
+        "state": s.state,
+        // h3 / fastwan serve's field, for a supervisor that probes all three alike.
+        "ready": s.state == "ready",
+        "error": s.error,
+        "load_s": s.load_s,
+        "busy": s.busy,
+        "jobs_done": s.jobs_done,
+        "defaults": {
+            "width": base.width, "height": base.height, "frames": base.frames,
+            "fps": base.fps, "seed": base.seed, "audio": !base.no_audio,
+            "weights": base.weights, "attn8": base.attn8,
+        },
+    })
+}
+
+fn handle(
+    stream: TcpStream,
+    st: &Mutex<Status>,
+    base: &RunArgs,
+    out_dir: &Path,
+    jobs: &mpsc::Sender<(RunArgs, Reply)>,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let mut r = BufReader::new(&stream);
+    let h = match read_head(&mut r) {
+        Ok(h) => h,
+        Err(e) => return respond(&stream, 400, &json!({"error": format!("{e:#}")})),
+    };
+    if h.origin {
+        return respond(
+            &stream,
+            403,
+            &json!({"error": "requests from a web page are refused"}),
+        );
+    }
+    match (h.method.as_str(), h.path.as_str()) {
+        ("GET", "/api/info") => respond(&stream, 200, &info(st, base)),
+        ("POST", "/api/generate") => {
+            if !h.json {
+                return respond(
+                    &stream,
+                    400,
+                    &json!({"error": "Content-Type: application/json"}),
+                );
+            }
+            if h.length > MAX_BODY {
+                return respond(
+                    &stream,
+                    413,
+                    &json!({"error": format!("the body is over {MAX_BODY} bytes")}),
+                );
+            }
+            let mut body = vec![0u8; h.length];
+            if let Err(e) = r.read_exact(&mut body) {
+                return respond(&stream, 400, &json!({"error": format!("body: {e}")}));
+            }
+            let state = st.lock().unwrap().state;
+            if state != "ready" {
+                return respond(
+                    &stream,
+                    503,
+                    &json!({"error": format!("the models are {state}"), "state": state}),
+                );
+            }
+            let args = serde_json::from_slice::<Value>(&body)
+                .map_err(|e| anyhow::anyhow!("the body is not JSON: {e}"))
+                .and_then(|v| request_args(base, out_dir, &v));
+            let args = match args {
+                Ok(a) => a,
+                Err(e) => return respond(&stream, 400, &json!({"error": format!("{e:#}")})),
+            };
+            let (tx, rx) = mpsc::channel();
+            if jobs.send((args, tx)).is_err() {
+                return respond(&stream, 503, &json!({"error": "the server is stopping"}));
+            }
+            // The clip takes as long as it takes; the caller sets its own timeout.
+            match rx.recv() {
+                Ok((code, v)) => respond(&stream, code, &v),
+                Err(_) => respond(&stream, 500, &json!({"error": "the job was dropped"})),
+            }
+        }
+        (_, "/api/info") | (_, "/api/generate") => respond(
+            &stream,
+            405,
+            &json!({"error": "GET /api/info, POST /api/generate"}),
+        ),
+        _ => respond(
+            &stream,
+            404,
+            &json!({"error": "GET /api/info, POST /api/generate"}),
+        ),
+    }
+}
+
+fn one<B: Backend>(be: &B, a: &RunArgs, m: &crate::models::Loaded<B>) -> Result<Value> {
+    if let Some(parent) = a.out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let t0 = Instant::now();
+    let opts = CondOpts {
+        crf: 0,
+        audio: None,
+        noise_scale: None,
+    };
+    let r = run::clip(be, a, m, vec![], &opts, None)?;
+    let t = &r.timings;
+    Ok(json!({
+        "out": a.out,
+        "y4m": run::path_with(&a.out, ".y4m"),
+        "wav": r.audio.then(|| run::path_with(&a.out, ".wav")),
+        "width": r.geometry.width,
+        "height": r.geometry.height,
+        "frames": r.geometry.frames,
+        "fps": r.geometry.fps,
+        "steps": r.steps,
+        "seed": a.seed,
+        "seconds": {
+            "prompt": r.prompt_s,
+            "denoise": t.steps_s.iter().sum::<f64>(),
+            "decode": t.decode_s,
+            "audio": t.audio_s,
+            "total": t0.elapsed().as_secs_f64(),
+        },
+    }))
+}
+
+pub fn serve<B: Backend>(be: &B, a: &RunArgs, s: &ServeArgs) -> Result<()> {
+    if a.enhance_prompt {
+        bail!("serve: --enhance-prompt is not served (enhance the prompt before the request)");
+    }
+    a.geometry()?;
+    a.attn8()?;
+    std::fs::create_dir_all(&s.out_dir)
+        .with_context(|| format!("--out-dir {}", s.out_dir.display()))?;
+    let out_dir = s.out_dir.canonicalize()?;
+    // Listening before the load: a supervisor sees `loading` instead of a refused connection,
+    // and a taken port fails here, not after minutes of loading.
+    let listener = TcpListener::bind(&s.addr).with_context(|| format!("bind {}", s.addr))?;
+    eprintln!("ltx serve: listening on {}", listener.local_addr()?);
+    let st = Arc::new(Mutex::new(Status {
+        state: "loading",
+        ..Status::default()
+    }));
+    let (tx, rx) = mpsc::channel::<(RunArgs, Reply)>();
+    {
+        let (st, base, out_dir) = (st.clone(), a.clone(), out_dir.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (st, base, out_dir, tx) =
+                    (st.clone(), base.clone(), out_dir.clone(), tx.clone());
+                std::thread::spawn(move || handle(stream, &st, &base, &out_dir, &tx));
+            }
+        });
+    }
+    let t0 = Instant::now();
+    let m = match a.load(be, false) {
+        Ok(m) => m,
+        Err(e) => {
+            let mut g = st.lock().unwrap();
+            g.state = "failed";
+            g.error = Some(format!("{e:#}"));
+            return Err(e);
+        }
+    };
+    let load_s = t0.elapsed().as_secs_f64();
+    {
+        let mut g = st.lock().unwrap();
+        g.state = "ready";
+        g.load_s = Some(load_s);
+    }
+    eprintln!("ltx serve: ready in {load_s:.1}s");
+    for (args, reply) in rx {
+        st.lock().unwrap().busy = true;
+        let r = one(be, &args, &m);
+        {
+            let mut g = st.lock().unwrap();
+            g.busy = false;
+            g.jobs_done += 1;
+        }
+        let _ = match r {
+            Ok(v) => reply.send((200, v)),
+            Err(e) => {
+                eprintln!("ltx serve: {e:#}");
+                reply.send((500, json!({"error": format!("{e:#}")})))
+            }
+        };
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct W {
+        #[command(flatten)]
+        run: RunArgs,
+    }
+
+    fn base() -> RunArgs {
+        W::parse_from(["t", "--synthetic", "--prompt", "a fox", "--seed", "7"]).run
+    }
+
+    #[test]
+    fn a_request_overrides_the_command_lines_defaults() {
+        let dir = Path::new("/jobs");
+        let a = request_args(&base(), dir, &json!({"out": "j1/out"})).unwrap();
+        assert_eq!(
+            (a.prompt.as_str(), a.seed, a.out.as_path()),
+            ("a fox", 7, Path::new("/jobs/j1/out"))
+        );
+        let a = request_args(
+            &base(),
+            dir,
+            &json!({"out": "o", "prompt": "an owl", "seed": 9, "width": 96, "height": 64, "frames": 9, "fps": 12}),
+        )
+        .unwrap();
+        assert_eq!((a.prompt.as_str(), a.seed), ("an owl", 9));
+        assert_eq!(
+            (a.width, a.height, a.frames, a.fps),
+            (Some(96), Some(64), Some(9), 12.0)
+        );
+    }
+
+    #[test]
+    fn a_request_cannot_write_outside_the_out_dir_or_name_other_flags() {
+        let dir = Path::new("/jobs");
+        for out in ["", "/etc/x", "../x", "a/../../x", "./x"] {
+            assert!(
+                request_args(&base(), dir, &json!({"out": out})).is_err(),
+                "{out}"
+            );
+        }
+        assert!(request_args(&base(), dir, &json!({})).is_err());
+        assert!(request_args(&base(), dir, &json!([1])).is_err());
+        assert!(request_args(&base(), dir, &json!({"out": "o", "model_dir": "/x"})).is_err());
+        assert!(request_args(&base(), dir, &json!({"out": "o", "seed": -1})).is_err());
+        assert!(request_args(&base(), dir, &json!({"out": "o", "prompt": 3})).is_err());
+        // a canvas the VAE cannot hold is refused before the job is queued
+        assert!(request_args(&base(), dir, &json!({"out": "o", "width": 65})).is_err());
+        assert!(request_args(&base(), dir, &json!({"out": "o", "frames": 10})).is_err());
+    }
+}

@@ -402,7 +402,7 @@ impl RunArgs {
         Ok((a, rest))
     }
 
-    fn load<B: Backend>(&self, be: &B, encoder: bool) -> Result<Loaded<B>> {
+    pub(crate) fn load<B: Backend>(&self, be: &B, encoder: bool) -> Result<Loaded<B>> {
         self.load_with(be, encoder, false)
     }
 
@@ -639,17 +639,41 @@ pub fn generate<B: Backend>(
     };
     let m = a.load(be, !conditions.is_empty())?;
     let ddec = dec.diffusion_decode.then(|| dec.load(be, a)).transpose()?;
+    clip(be, a, &m, conditions, opts, ddec.as_ref().map(|d| (d, dec)))?;
+    Ok(())
+}
+
+/// What one clip of [`clip`] was: its canvas and where the time went.
+pub struct ClipReport {
+    pub geometry: Geometry,
+    pub audio: bool,
+    pub steps: usize,
+    pub prompt_s: f64,
+    pub timings: Timings,
+}
+
+/// One clip on loaded models: the part of `generate` after the load, which `ltx serve` repeats
+/// per request. Writes `<a.out>.y4m` (and `.wav`).
+pub(crate) fn clip<B: Backend>(
+    be: &B,
+    a: &RunArgs,
+    m: &Loaded<B>,
+    conditions: Vec<FrameCondition>,
+    opts: &CondOpts,
+    ddec: Option<(
+        &ltx_model::diffusion_decoder::DiffusionDecoder<B>,
+        &DecoderArgs,
+    )>,
+) -> Result<ClipReport> {
     let t0 = std::time::Instant::now();
     let ctx = m.text.encode(be, &a.prompt)?;
-    let g = a.geometry_frames(false, a.predicted_frames(be, &m, &ctx)?)?;
+    let g = a.geometry_frames(false, a.predicted_frames(be, m, &ctx)?)?;
     let tokens = tokens(&g, &conditions)?;
     let schedule = a.schedule(tokens)?;
-    let (scales, neg) = a.guidance(be, &m)?;
-    eprintln!(
-        "prompt encoded in {:.2}s; {} steps",
-        t0.elapsed().as_secs_f64(),
-        schedule.steps()
-    );
+    let (scales, neg) = a.guidance(be, m)?;
+    let prompt_s = t0.elapsed().as_secs_f64();
+    let steps = schedule.steps();
+    eprintln!("prompt encoded in {prompt_s:.2}s; {steps} steps");
     let mut extras = a.extras();
     extras.noise_scale = opts.noise_scale;
     if let Some(p) = &opts.audio {
@@ -685,11 +709,11 @@ pub fn generate<B: Backend>(
     };
     let mut t = Timings::default();
     let on_step = &mut |i, n| eprint!("\rstep {i}/{n}");
-    let out = match &ddec {
+    let out = match ddec {
         None => m.pipeline.generate(be, &ctx, &req, &mut t, on_step)?,
-        Some(dd) => {
+        Some((dd, dec)) => {
             let d = m.pipeline.denoise(be, &ctx, &req, &mut t, on_step)?;
-            diffusion_finish(be, &m, dd, &d, dec, a.seed, &mut t)?
+            diffusion_finish(be, m, dd, &d, dec, a.seed, &mut t)?
         }
     };
     eprintln!();
@@ -700,7 +724,14 @@ pub fn generate<B: Backend>(
         g.fps,
         out.audio.as_ref(),
         out.sample_rate,
-    )
+    )?;
+    Ok(ClipReport {
+        geometry: g,
+        audio: out.audio.is_some(),
+        steps,
+        prompt_s,
+        timings: t,
+    })
 }
 
 /// The video through the diffusion decoder, the audio as usual.
