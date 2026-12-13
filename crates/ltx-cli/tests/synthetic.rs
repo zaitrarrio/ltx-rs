@@ -221,6 +221,35 @@ fn guided_full_recipe_on_the_synthetic_stack() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The in-place variants: same recipes with the latents resident on the
+/// device, through `generate` (distilled and full).
+#[test]
+fn inplace_recipes_on_the_synthetic_stack() {
+    let dir = std::env::temp_dir().join(format!("ltx-cli-synth-inplace-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (recipe, extra) in [
+        ("distilled-inplace", Vec::new()),
+        ("full-inplace", vec!["--steps", "3"]),
+    ] {
+        let mut args = vec![
+            "generate",
+            "--synthetic",
+            "--backend",
+            "cpu",
+            "--recipe",
+            recipe,
+            "--prompt",
+            "a fox",
+            "--out",
+            recipe,
+        ];
+        args.extend(extra);
+        ltx(&args, &dir);
+        assert_eq!(y4m_frames(&dir.join(format!("{recipe}.y4m"))), 17);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `--enhance-prompt` on the tiny decoder: `generate` and a two-prompt
 /// `chain` print one enhanced prompt per prompt and still render; a frame
 /// condition enhances through the tiny vision tower (I2V).
