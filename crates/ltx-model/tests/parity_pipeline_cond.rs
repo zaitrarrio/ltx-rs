@@ -164,6 +164,7 @@ fn case(
             motion_speed,
             noise_scale,
             audio_latents,
+            in_place: false,
         },
     };
     eprintln!("case {name}:");
