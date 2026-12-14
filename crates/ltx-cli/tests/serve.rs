@@ -334,3 +334,185 @@ fn serve_takes_a_frame_condition_as_generate_does() {
         assert_eq!(code, 400, "{body}: {v}");
     }
 }
+
+fn start_serve(dir: &std::path::Path, extra: &[&str]) -> (Server, u16, serde_json::Value) {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let child = Command::new(env!("CARGO_BIN_EXE_ltx"))
+        .args([
+            "serve",
+            "--synthetic",
+            "--backend",
+            "cpu",
+            "--prompt",
+            "a fox",
+            "--seed",
+            "3",
+        ])
+        .args(extra)
+        .args(["--addr", &format!("127.0.0.1:{port}"), "--out-dir"])
+        .arg(dir.join("jobs"))
+        .current_dir(dir)
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run ltx serve");
+    let server = Server(child);
+    let t0 = Instant::now();
+    loop {
+        if let Some((200, v)) = http(port, "GET", "/api/info", &[], "") {
+            if v["state"] == "ready" {
+                return (server, port, v);
+            }
+            assert_ne!(v["state"], "failed", "{v}");
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(180),
+            "ltx serve did not come up"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// `ltx <args>` in `dir` on the tiny synthetic stack, with the server's prompt and seed.
+fn cli(dir: &std::path::Path, cmd: &str, args: &[&str]) {
+    let o = Command::new(env!("CARGO_BIN_EXE_ltx"))
+        .args([
+            cmd,
+            "--synthetic",
+            "--backend",
+            "cpu",
+            "--prompt",
+            "a fox",
+            "--seed",
+            "3",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+fn same(a: &std::path::Path, b: &std::path::Path, what: &str) {
+    assert!(
+        std::fs::read(a).unwrap() == std::fs::read(b).unwrap(),
+        "{what}: {} differs from {}",
+        a.display(),
+        b.display()
+    );
+}
+
+/// The other modes on the resident models: two stages, the diffusion decoder and a chain
+/// each give the bytes of the command they stand in for, and what the server was started
+/// with is only the default of a request.
+#[test]
+fn serve_runs_two_stage_the_diffusion_decoder_and_chains_as_the_commands_do() {
+    let dir = std::env::temp_dir().join(format!("ltx-cli-serve-modes-{}", std::process::id()));
+    let jobs = dir.join("jobs");
+    std::fs::create_dir_all(&jobs).unwrap();
+    let (_server, port, info) =
+        start_serve(&dir, &["--conditions", "--two-stage", "--diffusion-decode"]);
+    for k in ["conditions", "chain", "two_stage", "diffusion_decode"] {
+        assert_eq!(info[k], true, "{k}: {info}");
+    }
+    let post = |body: &str| http(port, "POST", "/api/generate", &[JSON], body).unwrap();
+
+    // The server's defaults: two stages, diffusion-decoded.
+    let (code, v) = post(r#"{"out": "a"}"#);
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(
+        (
+            v["two_stage"].as_bool(),
+            v["diffusion_decode"].as_bool(),
+            v["width"].as_u64()
+        ),
+        (Some(true), Some(true), Some(128)),
+        "{v}"
+    );
+    cli(
+        &dir,
+        "generate",
+        &["--two-stage", "--diffusion-decode", "--out", "ga"],
+    );
+    same(
+        &jobs.join("a.y4m"),
+        &dir.join("ga.y4m"),
+        "two-stage + diffusion decode",
+    );
+
+    // Each turned off by a request: the plain clip, and the single stage with the decoder.
+    let (code, v) = post(r#"{"out": "b", "two_stage": false, "diffusion_decode": false}"#);
+    assert_eq!(code, 200, "{v}");
+    cli(&dir, "generate", &["--out", "gb"]);
+    same(&jobs.join("b.y4m"), &dir.join("gb.y4m"), "plain");
+    let (code, v) = post(r#"{"out": "c", "two_stage": false}"#);
+    assert_eq!(code, 200, "{v}");
+    cli(&dir, "generate", &["--diffusion-decode", "--out", "gc"]);
+    same(&jobs.join("c.y4m"), &dir.join("gc.y4m"), "diffusion decode");
+    let (code, v) = post(r#"{"out": "e", "diffusion_decode": false}"#);
+    assert_eq!(code, 200, "{v}");
+    cli(&dir, "generate", &["--two-stage", "--out", "ge"]);
+    same(&jobs.join("e.y4m"), &dir.join("ge.y4m"), "two-stage");
+
+    // A chain: one video and one soundtrack, as `ltx chain` writes them.
+    let (code, v) = post(r#"{"out": "d", "frames": 25, "chain": {"clips": 3, "next": ["a dog"]}}"#);
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(
+        (v["frames"].as_u64(), v["clips"].as_u64()),
+        (Some(57), Some(3)),
+        "{v}"
+    );
+    cli(
+        &dir,
+        "chain",
+        &[
+            "--frames",
+            "25",
+            "--clips",
+            "3",
+            "--next-prompt",
+            "a dog",
+            "--out",
+            "gd",
+        ],
+    );
+    same(&jobs.join("d.y4m"), &dir.join("gd.y4m"), "chain video");
+    same(&jobs.join("d.wav"), &dir.join("gd.wav"), "chain audio");
+
+    // Combinations the commands do not have either.
+    for body in [
+        r#"{"out": "x", "chain": {"clips": 2}, "cond": {"path": "a.y4m"}}"#,
+        r#"{"out": "x", "chain": {"clips": 2}, "two_stage": true}"#,
+        r#"{"out": "x", "chain": {"clips": 2}, "diffusion_decode": true}"#,
+        r#"{"out": "x", "cond": {"path": "a.y4m"}, "two_stage": true}"#,
+        r#"{"out": "x", "chain": {"clips": 0}}"#,
+        r#"{"out": "x", "chain": {"clips": 2, "extra": 1}}"#,
+        r#"{"out": "x", "two_stage": "yes"}"#,
+    ] {
+        let (code, v) = post(body);
+        assert_eq!(code, 400, "{body}: {v}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // A server without them refuses them, and its plain clip is the same.
+    let dir = std::env::temp_dir().join(format!("ltx-cli-serve-plain-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("jobs")).unwrap();
+    let (_server, port, info) = start_serve(&dir, &[]);
+    assert_eq!(
+        (info["two_stage"].as_bool(), info["chain"].as_bool()),
+        (Some(false), Some(false)),
+        "{info}"
+    );
+    for body in [
+        r#"{"out": "x", "two_stage": true}"#,
+        r#"{"out": "x", "diffusion_decode": true}"#,
+        r#"{"out": "x", "chain": {"clips": 2}}"#,
+    ] {
+        let (code, v) = http(port, "POST", "/api/generate", &[JSON], body).unwrap();
+        assert_eq!(code, 400, "{body}: {v}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

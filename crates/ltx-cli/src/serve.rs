@@ -43,6 +43,136 @@ pub struct ServeArgs {
     /// image-to-video, or a clip continued from another's last frames).
     #[arg(long, default_value_t = false)]
     pub conditions: bool,
+    /// Load the ×2 latent upsampler too and make two-stage the default of a request
+    /// (`generate --two-stage`); a request's `two_stage: false` is single stage.
+    #[arg(long, default_value_t = false)]
+    pub two_stage: bool,
+    /// Stage 2's ladder (distilled | stage2 | N).
+    #[arg(long, default_value = "stage2")]
+    pub stage2_sigmas: String,
+}
+
+/// What this server loaded beyond the base models, and so what a request may ask for:
+/// `generate`'s flags decide the load, and are the defaults of a request that says nothing.
+#[derive(Clone, Debug, Default)]
+pub struct Modes {
+    pub conditions: bool,
+    pub two_stage: bool,
+    pub stage2_sigmas: String,
+    /// `--diffusion-decode` and its options, and `--adain-factor` / `--tone-map`.
+    pub dec: crate::decode::DecoderArgs,
+}
+
+/// A request's chain: `clips` clips, each after the first continued from the last
+/// `overlap` frames of the one before (`ltx chain`), `next` the later clips' prompts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChainReq {
+    pub clips: usize,
+    pub overlap: usize,
+    pub next: Vec<String>,
+}
+
+/// How one request runs: at most one of a frame condition, a chain, or two stages.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Mode {
+    pub cond: Option<CondReq>,
+    pub chain: Option<ChainReq>,
+    pub two_stage: bool,
+    pub diffusion_decode: bool,
+}
+
+/// The longest chain a request may ask for.
+const MAX_CHAIN_CLIPS: usize = 64;
+
+/// `cond`, `chain`, `two_stage` and `diffusion_decode` of a request body against what the
+/// server loaded.
+pub fn request_mode(out_dir: &Path, body: &Value, modes: &Modes) -> Result<Mode> {
+    let flag = |k: &str, default: bool, loaded: bool, what: &str| -> Result<bool> {
+        let v = match body.get(k) {
+            None | Some(Value::Null) => default,
+            Some(v) => v.as_bool().with_context(|| format!("{k}: true or false"))?,
+        };
+        if v && !loaded {
+            bail!("{k}: this server was started without {what}");
+        }
+        Ok(v)
+    };
+    let cond = request_cond(out_dir, body, modes.conditions)?;
+    let chain = match body.get("chain") {
+        None | Some(Value::Null) => None,
+        Some(c) => {
+            if !modes.conditions {
+                bail!("chain: this server was started without --conditions");
+            }
+            let Some(o) = c.as_object() else {
+                bail!("chain: an object {{clips, overlap?, next?}}");
+            };
+            for k in o.keys() {
+                if !["clips", "overlap", "next"].contains(&k.as_str()) {
+                    bail!("chain: unknown field {k:?} (clips, overlap, next)");
+                }
+            }
+            let clips = o
+                .get("clips")
+                .and_then(Value::as_u64)
+                .filter(|n| (1..=MAX_CHAIN_CLIPS as u64).contains(n))
+                .with_context(|| format!("chain.clips: 1 to {MAX_CHAIN_CLIPS}"))?
+                as usize;
+            let overlap = match o.get("overlap") {
+                None | Some(Value::Null) => 9,
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| *n >= 1)
+                    .context("chain.overlap: frames, 8k + 1")? as usize,
+            };
+            let next = match o.get("next") {
+                None | Some(Value::Null) => vec![],
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .map(|p| {
+                        p.as_str()
+                            .map(str::to_string)
+                            .context("chain.next: prompts")
+                    })
+                    .collect::<Result<_>>()?,
+                Some(_) => bail!("chain.next: a list of prompts"),
+            };
+            Some(ChainReq {
+                clips,
+                overlap,
+                next,
+            })
+        }
+    };
+    // A chain and a condition are single-stage, VAE-decoded clips: the defaults give way.
+    let plain = cond.is_none() && chain.is_none();
+    let two_stage = flag(
+        "two_stage",
+        modes.two_stage && plain,
+        modes.two_stage,
+        "--two-stage",
+    )?;
+    let diffusion_decode = flag(
+        "diffusion_decode",
+        modes.dec.diffusion_decode && chain.is_none(),
+        modes.dec.diffusion_decode,
+        "--diffusion-decode",
+    )?;
+    if cond.is_some() && chain.is_some() {
+        bail!("cond and chain: one or the other");
+    }
+    if two_stage && !plain {
+        bail!("two_stage: not with cond or chain (the two-stage recipe is unconditioned)");
+    }
+    if diffusion_decode && chain.is_some() {
+        bail!("diffusion_decode: not with chain");
+    }
+    Ok(Mode {
+        cond,
+        chain,
+        two_stage,
+        diffusion_decode,
+    })
 }
 
 /// A request's frame condition: an image or a video (a file or a directory of frames) under
@@ -125,7 +255,7 @@ struct Status {
 }
 
 type Reply = mpsc::Sender<(u16, Value)>;
-type JobMsg = (RunArgs, Option<CondReq>, Reply);
+type JobMsg = (RunArgs, Mode, Reply);
 
 /// `out` as a path under `dir`: relative, no `..`, no root, not empty.
 pub fn out_path(dir: &Path, out: &str) -> Result<PathBuf> {
@@ -153,11 +283,23 @@ pub fn request_args(base: &RunArgs, out_dir: &Path, body: &Value) -> Result<RunA
     };
     for k in o.keys() {
         if ![
-            "out", "prompt", "seed", "width", "height", "frames", "fps", "cond",
+            "out",
+            "prompt",
+            "seed",
+            "width",
+            "height",
+            "frames",
+            "fps",
+            "cond",
+            "chain",
+            "two_stage",
+            "diffusion_decode",
         ]
         .contains(&k.as_str())
         {
-            bail!("unknown field {k:?} (out, prompt, seed, width, height, frames, fps, cond)");
+            bail!(
+                "unknown field {k:?} (out, prompt, seed, width, height, frames, fps, cond, chain, two_stage, diffusion_decode)"
+            );
         }
     }
     let out = o
@@ -275,7 +417,7 @@ fn read_head(r: &mut BufReader<&TcpStream>) -> Result<Head> {
     Ok(h)
 }
 
-fn info(st: &Mutex<Status>, base: &RunArgs, conditions: bool) -> Value {
+fn info(st: &Mutex<Status>, base: &RunArgs, modes: &Modes) -> Value {
     let s = st.lock().unwrap();
     json!({
         "engine": "ltx",
@@ -287,7 +429,10 @@ fn info(st: &Mutex<Status>, base: &RunArgs, conditions: bool) -> Value {
         "load_s": s.load_s,
         "busy": s.busy,
         "jobs_done": s.jobs_done,
-        "conditions": conditions,
+        "conditions": modes.conditions,
+        "chain": modes.conditions,
+        "two_stage": modes.two_stage,
+        "diffusion_decode": modes.dec.diffusion_decode,
         "defaults": {
             "width": base.width, "height": base.height, "frames": base.frames,
             "fps": base.fps, "seed": base.seed, "audio": !base.no_audio,
@@ -302,7 +447,7 @@ fn handle(
     base: &RunArgs,
     out_dir: &Path,
     jobs: &mpsc::Sender<JobMsg>,
-    conditions: bool,
+    modes: &Modes,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let mut r = BufReader::new(&stream);
@@ -318,7 +463,7 @@ fn handle(
         );
     }
     match (h.method.as_str(), h.path.as_str()) {
-        ("GET", "/api/info") => respond(&stream, 200, &info(st, base, conditions)),
+        ("GET", "/api/info") => respond(&stream, 200, &info(st, base, modes)),
         ("POST", "/api/generate") => {
             if !h.json {
                 return respond(
@@ -351,7 +496,7 @@ fn handle(
                 .and_then(|v| {
                     Ok((
                         request_args(base, out_dir, &v)?,
-                        request_cond(out_dir, &v, conditions)?,
+                        request_mode(out_dir, &v, modes)?,
                     ))
                 });
             let (args, cond) = match args {
@@ -384,31 +529,55 @@ fn handle(
 fn one<B: Backend>(
     be: &B,
     a: &RunArgs,
-    cond: Option<&CondReq>,
+    mode: &Mode,
     m: &crate::models::Loaded<B>,
+    modes: &Modes,
+    ddec: Option<&ltx_model::diffusion_decoder::DiffusionDecoder<B>>,
 ) -> Result<Value> {
     if let Some(parent) = a.out.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let t0 = Instant::now();
-    let opts = CondOpts {
-        crf: cond.map_or(0, |c| c.crf),
-        audio: None,
-        noise_scale: None,
+    if let Some(c) = &mode.chain {
+        // As `ltx chain` runs it: one video and one soundtrack.
+        let frames = run::chain_clips(be, a, m, c.clips, c.overlap, &c.next)?;
+        let wav = run::path_with(&a.out, ".wav");
+        return Ok(json!({
+            "out": a.out,
+            "y4m": run::path_with(&a.out, ".y4m"),
+            "wav": wav.is_file().then_some(wav),
+            "frames": frames,
+            "clips": c.clips,
+            "overlap": c.overlap,
+            "seed": a.seed,
+            "seconds": {"total": t0.elapsed().as_secs_f64()},
+        }));
+    }
+    let ddec = if mode.diffusion_decode { ddec } else { None };
+    let r = if mode.two_stage {
+        // As `generate --two-stage`.
+        run::two_stage_clip(be, a, m, &modes.stage2_sigmas, &modes.dec, ddec)?
+    } else {
+        let cond = mode.cond.as_ref();
+        let opts = CondOpts {
+            crf: cond.map_or(0, |c| c.crf),
+            audio: None,
+            noise_scale: None,
+        };
+        // As `generate --cond` builds it.
+        let conditions = match cond {
+            Some(c) => {
+                let (imgs, _) = crate::media::read_frames(&c.path)?;
+                vec![ltx_model::pipeline::FrameCondition {
+                    frames: crate::cond::condition_frames(&imgs, c.crf)?,
+                    index: c.index,
+                    strength: c.strength,
+                }]
+            }
+            None => vec![],
+        };
+        run::clip(be, a, m, conditions, &opts, ddec.map(|d| (d, &modes.dec)))?
     };
-    // As `generate --cond` builds it.
-    let conditions = match cond {
-        Some(c) => {
-            let (imgs, _) = crate::media::read_frames(&c.path)?;
-            vec![ltx_model::pipeline::FrameCondition {
-                frames: crate::cond::condition_frames(&imgs, c.crf)?,
-                index: c.index,
-                strength: c.strength,
-            }]
-        }
-        None => vec![],
-    };
-    let r = run::clip(be, a, m, conditions, &opts, None)?;
     let t = &r.timings;
     Ok(json!({
         "out": a.out,
@@ -420,6 +589,8 @@ fn one<B: Backend>(
         "fps": r.geometry.fps,
         "steps": r.steps,
         "seed": a.seed,
+        "two_stage": mode.two_stage,
+        "diffusion_decode": mode.diffusion_decode,
         "seconds": {
             "prompt": r.prompt_s,
             "denoise": t.steps_s.iter().sum::<f64>(),
@@ -430,7 +601,22 @@ fn one<B: Backend>(
     }))
 }
 
-pub fn serve<B: Backend>(be: &B, a: &RunArgs, s: &ServeArgs) -> Result<()> {
+pub fn serve<B: Backend>(
+    be: &B,
+    a: &RunArgs,
+    s: &ServeArgs,
+    dec: &crate::decode::DecoderArgs,
+) -> Result<()> {
+    let modes = Modes {
+        conditions: s.conditions,
+        two_stage: s.two_stage,
+        stage2_sigmas: s.stage2_sigmas.clone(),
+        dec: dec.clone(),
+    };
+    if s.two_stage {
+        // The canvas must halve, as `generate --two-stage` checks before loading.
+        a.geometry_for(true)?;
+    }
     if a.enhance_prompt {
         bail!("serve: --enhance-prompt is not served (enhance the prompt before the request)");
     }
@@ -448,19 +634,28 @@ pub fn serve<B: Backend>(be: &B, a: &RunArgs, s: &ServeArgs) -> Result<()> {
         ..Status::default()
     }));
     let (tx, rx) = mpsc::channel::<JobMsg>();
-    let conditions = s.conditions;
     {
+        let modes = modes.clone();
         let (st, base, out_dir) = (st.clone(), a.clone(), out_dir.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (st, base, out_dir, tx) =
-                    (st.clone(), base.clone(), out_dir.clone(), tx.clone());
-                std::thread::spawn(move || handle(stream, &st, &base, &out_dir, &tx, conditions));
+                let (st, base, out_dir, tx, modes) = (
+                    st.clone(),
+                    base.clone(),
+                    out_dir.clone(),
+                    tx.clone(),
+                    modes.clone(),
+                );
+                std::thread::spawn(move || handle(stream, &st, &base, &out_dir, &tx, &modes));
             }
         });
     }
     let t0 = Instant::now();
-    let m = match a.load(be, s.conditions) {
+    let loaded = a.load_with(be, s.conditions, s.two_stage).and_then(|m| {
+        let ddec = dec.diffusion_decode.then(|| dec.load(be, a)).transpose()?;
+        Ok((m, ddec))
+    });
+    let (m, ddec) = match loaded {
         Ok(m) => m,
         Err(e) => {
             let mut g = st.lock().unwrap();
@@ -476,9 +671,9 @@ pub fn serve<B: Backend>(be: &B, a: &RunArgs, s: &ServeArgs) -> Result<()> {
         g.load_s = Some(load_s);
     }
     eprintln!("ltx serve: ready in {load_s:.1}s");
-    for (args, cond, reply) in rx {
+    for (args, mode, reply) in rx {
         st.lock().unwrap().busy = true;
-        let r = one(be, &args, cond.as_ref(), &m);
+        let r = one(be, &args, &mode, &m, &modes, ddec.as_ref());
         {
             let mut g = st.lock().unwrap();
             g.busy = false;
