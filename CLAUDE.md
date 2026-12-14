@@ -184,9 +184,16 @@ State and invariants only; the reasoning is in `docs/design.md`.
   index?, strength?, crf?}` is `generate --cond` from a file under
   `--out-dir`: the same bytes as `generate --cond` on the synthetic CPU
   stack, and a plain request on that engine the same bytes as without it
-  (`serve_takes_a_frame_condition_as_generate_does`). Not served: `chain`'s
-  stitching, two-stage, the diffusion decoder, `--cond-audio`,
-  `--enhance-prompt`. For a supervisor on the same host (fastvideo-studio's
+  (`serve_takes_a_frame_condition_as_generate_does`). The other modes follow
+  the same rule, a flag loads and sets a request's default: `--two-stage`
+  (the latent upsampler; `two_stage`, `run::two_stage_clip`),
+  `--diffusion-decode` (`diffusion_decode`), and with `--conditions` a
+  request's `chain {clips, overlap?, next?}` is `ltx chain`
+  (`run::chain_clips`, one video and one soundtrack). A chain or a
+  condition is single stage; a chain is VAE-decoded. Each gives the bytes
+  of its command on the synthetic CPU stack
+  (`serve_runs_two_stage_the_diffusion_decoder_and_chains_as_the_commands_do`).
+  Not served: `--cond-audio`, `--enhance-prompt`, `ic` / `hdr` / `dfr`. For a supervisor on the same host (fastvideo-studio's
   pod): loopback by default, `out` confined to `--out-dir`, requests with
   an `Origin` or a non-JSON body refused. On the synthetic CPU stack the
   same request gives the same bytes on a later job

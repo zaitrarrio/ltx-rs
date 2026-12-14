@@ -289,7 +289,7 @@ impl RunArgs {
 
     /// With `two_stage`, the model card's two-stage canvas 896×512 (stage 1
     /// at 448×256), or 128×128 on the tiny stack.
-    fn geometry_for(&self, two_stage: bool) -> Result<Geometry> {
+    pub(crate) fn geometry_for(&self, two_stage: bool) -> Result<Geometry> {
         self.geometry_frames(two_stage, None)
     }
 
@@ -546,22 +546,37 @@ pub fn generate_two_stage<B: Backend>(
     let (a, _) = a.enhanced(be, None, &[])?;
     let a = &a;
     let m = a.load_with(be, false, true)?;
-    let uopts = dec.upsample_options()?;
     let ddec = dec.diffusion_decode.then(|| dec.load(be, a)).transpose()?;
+    two_stage_clip(be, a, &m, stage2_sigmas, dec, ddec.as_ref())?;
+    Ok(())
+}
+
+/// One two-stage clip on loaded models (the upsampler among them): the part of
+/// `generate_two_stage` after the load, which `ltx serve` repeats per request.
+pub(crate) fn two_stage_clip<B: Backend>(
+    be: &B,
+    a: &RunArgs,
+    m: &Loaded<B>,
+    stage2_sigmas: &str,
+    dec: &DecoderArgs,
+    ddec: Option<&ltx_model::diffusion_decoder::DiffusionDecoder<B>>,
+) -> Result<ClipReport> {
+    let uopts = dec.upsample_options()?;
     let up = m
         .upsampler
         .as_ref()
         .context("latent upsampler not loaded")?;
     let t0 = std::time::Instant::now();
     let ctx = m.text.encode(be, &a.prompt)?;
-    eprintln!("prompt encoded in {:.2}s", t0.elapsed().as_secs_f64());
-    let g = a.geometry_frames(true, a.predicted_frames(be, &m, &ctx)?)?;
+    let prompt_s = t0.elapsed().as_secs_f64();
+    eprintln!("prompt encoded in {prompt_s:.2}s");
+    let g = a.geometry_frames(true, a.predicted_frames(be, m, &ctx)?)?;
     let half = two_stage_half(&g)?;
     eprintln!(
         "two-stage: stage 1 at {}x{}, stage 2 at {}x{}",
         half.width, half.height, g.width, g.height
     );
-    let (scales, neg) = a.guidance(be, &m)?;
+    let (scales, neg) = a.guidance(be, m)?;
     let req = Request {
         geometry: g,
         // Stage 1's ladder is sized for its own (half) canvas.
@@ -582,7 +597,8 @@ pub fn generate_two_stage<B: Backend>(
     };
     let mut t = Timings::default();
     let on_step = &mut |i, n| eprint!("\rstep {i}/{n}");
-    let out = match &ddec {
+    let steps = req.schedule.steps() + stage2.schedule.steps();
+    let out = match ddec {
         None => m
             .pipeline
             .generate_two_stage_with(be, &ctx, up, &req, &stage2, &uopts, &mut t, on_step)?,
@@ -590,7 +606,7 @@ pub fn generate_two_stage<B: Backend>(
             let d = m
                 .pipeline
                 .denoise_two_stage_with(be, &ctx, up, &req, &stage2, &uopts, &mut t, on_step)?;
-            diffusion_finish(be, &m, dd, &d, dec, a.seed, &mut t)?
+            diffusion_finish(be, m, dd, &d, dec, a.seed, &mut t)?
         }
     };
     eprintln!();
@@ -601,7 +617,14 @@ pub fn generate_two_stage<B: Backend>(
         g.fps,
         out.audio.as_ref(),
         out.sample_rate,
-    )
+    )?;
+    Ok(ClipReport {
+        geometry: g,
+        audio: out.audio.is_some(),
+        steps,
+        prompt_s,
+        timings: t,
+    })
 }
 
 /// `generate`'s conditioning options beyond the frames.
@@ -863,17 +886,47 @@ pub fn chain<B: Backend>(
             g.frames
         );
     }
-    // Continuations condition at index 0: no appended tokens.
-    let schedule = a.schedule(g.video_tokens())?;
     // diffusers enhances each call's prompt; the chain's continuation
     // conditions are frames, not images, so every clip is T2V enhancement.
     let (a, next) = a.enhanced(be, None, next)?;
     let (a, next) = (&a, &next[..]);
     let m = a.load(be, true)?;
-    let (scales, negative) = a.guidance(be, &m)?;
+    chain_clips(be, a, &m, clips, overlap, next)?;
+    Ok(())
+}
+
+/// A chain on loaded models (the VAE encoder among them): the part of `chain` after the
+/// load, which `ltx serve` repeats per request. Returns the frames written.
+pub(crate) fn chain_clips<B: Backend>(
+    be: &B,
+    a: &RunArgs,
+    m: &Loaded<B>,
+    clips: usize,
+    overlap: usize,
+    next: &[String],
+) -> Result<usize> {
+    let g = a.geometry()?;
+    if clips == 0 {
+        bail!("a chain needs at least one clip");
+    }
+    if overlap >= g.frames {
+        bail!(
+            "--overlap {overlap} must be shorter than the clip ({} frames)",
+            g.frames
+        );
+    }
+    if !a.no_audio && g.frames < 2 * overlap {
+        bail!(
+            "a {}-frame clip is shorter than two {overlap}-frame overlaps: the audio seams cannot stay in sync (use more --frames or --no-audio)",
+            g.frames
+        );
+    }
+    // Continuations condition at index 0: no appended tokens.
+    let schedule = a.schedule(g.video_tokens())?;
+    let (scales, negative) = a.guidance(be, m)?;
     let mut model = PipelineClips {
         be,
-        m: &m,
+        m,
         a,
         g,
         overlap,
@@ -957,5 +1010,6 @@ pub fn chain<B: Backend>(
         g.fps,
         audio.as_ref(),
         model.sample_rate.max(1),
-    )
+    )?;
+    Ok(frames.t)
 }

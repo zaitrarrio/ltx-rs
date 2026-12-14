@@ -198,6 +198,10 @@ enum Cmd {
         /// A LoRA `FILE[:STRENGTH]` merged at load; repeatable.
         #[arg(long)]
         lora: Vec<String>,
+        /// `--diffusion-decode` loads the diffusion decoder and makes it a request's
+        /// default; `--adain-factor` / `--tone-map` are the two-stage requests'.
+        #[command(flatten)]
+        dec: decode::DecoderArgs,
     },
     /// Decode an `LTX_DUMP` file's video latents with the diffusion decoder.
     Decode(decode::DecodeArgs),
@@ -734,11 +738,16 @@ fn main() -> Result<()> {
             let kind = resolve(args.backend);
             with_backend!(kind, |be| ic::hdr(&be, &args))
         }
-        Cmd::Serve { run, serve, lora } => {
+        Cmd::Serve {
+            run,
+            serve,
+            lora,
+            dec,
+        } => {
             let mut run = run;
             run.lora = lora.iter().map(|s| ic::file_strength(s)).collect();
             let kind = resolve(run.backend);
-            with_backend!(kind, |be| serve::serve(&be, &run, &serve))
+            with_backend!(kind, |be| serve::serve(&be, &run, &serve, &dec))
         }
         Cmd::Decode(a) => {
             let kind = resolve(a.backend);
