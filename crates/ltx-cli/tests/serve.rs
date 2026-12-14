@@ -169,6 +169,11 @@ fn serve_loads_once_and_makes_clip_after_clip() {
         (&[JSON][..], r#"{"out": "../escape"}"#, 400),
         (&[JSON][..], r#"{"out": "o", "frames": 10}"#, 400),
         (&[JSON][..], r#"{"out": "o", "weights": "int8"}"#, 400),
+        (
+            &[JSON][..],
+            r#"{"out": "o", "cond": {"path": "c.png"}}"#,
+            400,
+        ),
         (&[JSON][..], "not json", 400),
         (&["Content-Type: text/plain"][..], r#"{"out": "o"}"#, 400),
         (
@@ -193,4 +198,139 @@ fn serve_loads_once_and_makes_clip_after_clip() {
         (Some("ready"), Some(3), Some(false)),
         "{info}"
     );
+}
+
+/// `--conditions`: a request's `cond` is `generate --cond` on the resident models.
+#[test]
+fn serve_takes_a_frame_condition_as_generate_does() {
+    let dir = std::env::temp_dir().join(format!("ltx-cli-serve-cond-{}", std::process::id()));
+    let jobs = dir.join("jobs");
+    std::fs::create_dir_all(jobs.join("j1")).unwrap();
+    let mut im = image::RgbImage::new(64, 64);
+    for (x, y, p) in im.enumerate_pixels_mut() {
+        *p = image::Rgb([(x * 3) as u8, (y * 3) as u8, 128]);
+    }
+    im.save(jobs.join("j1/first.png")).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let child = Command::new(env!("CARGO_BIN_EXE_ltx"))
+        .args([
+            "serve",
+            "--synthetic",
+            "--backend",
+            "cpu",
+            "--prompt",
+            "a fox",
+            "--seed",
+            "3",
+            "--conditions",
+        ])
+        .args(["--addr", &format!("127.0.0.1:{port}"), "--out-dir"])
+        .arg(&jobs)
+        .current_dir(&dir)
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run ltx serve");
+    let _server = Server(child);
+    let t0 = Instant::now();
+    loop {
+        if let Some((200, v)) = http(port, "GET", "/api/info", &[], "") {
+            if v["state"] == "ready" {
+                assert_eq!(v["conditions"], true, "{v}");
+                break;
+            }
+            assert_ne!(v["state"], "failed", "{v}");
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(120),
+            "ltx serve did not come up"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (code, a) = http(
+        port,
+        "POST",
+        "/api/generate",
+        &[JSON],
+        r#"{"out": "j1/out", "cond": {"path": "j1/first.png", "crf": 0}}"#,
+    )
+    .unwrap();
+    assert_eq!(code, 200, "{a}");
+    // The same clip from `generate --cond`.
+    let o = Command::new(env!("CARGO_BIN_EXE_ltx"))
+        .args([
+            "generate",
+            "--synthetic",
+            "--backend",
+            "cpu",
+            "--prompt",
+            "a fox",
+            "--seed",
+            "3",
+        ])
+        .args([
+            "--cond",
+            "jobs/j1/first.png",
+            "--cond-crf",
+            "0",
+            "--out",
+            "g",
+        ])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        std::fs::read(jobs.join("j1/out.y4m")).unwrap()
+            == std::fs::read(dir.join("g.y4m")).unwrap(),
+        "serve's conditioned clip differs from generate's"
+    );
+    // And a plain request on the same engine is still the unconditioned clip.
+    let (code, _) = http(
+        port,
+        "POST",
+        "/api/generate",
+        &[JSON],
+        r#"{"out": "j2/out"}"#,
+    )
+    .unwrap();
+    assert_eq!(code, 200);
+    let o = Command::new(env!("CARGO_BIN_EXE_ltx"))
+        .args([
+            "generate",
+            "--synthetic",
+            "--backend",
+            "cpu",
+            "--prompt",
+            "a fox",
+            "--seed",
+            "3",
+            "--out",
+            "t",
+        ])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert!(
+        std::fs::read(jobs.join("j2/out.y4m")).unwrap()
+            == std::fs::read(dir.join("t.y4m")).unwrap(),
+        "an engine with the encoder loaded changes the plain clip"
+    );
+    assert_ne!(
+        std::fs::read(jobs.join("j1/out.y4m")).unwrap(),
+        std::fs::read(jobs.join("j2/out.y4m")).unwrap()
+    );
+    for body in [
+        r#"{"out": "o", "cond": {"path": "../x.png"}}"#,
+        r#"{"out": "o", "cond": {"path": "j1/absent.png"}}"#,
+        r#"{"out": "o", "cond": {"path": "j1/first.png", "strength": 2}}"#,
+        r#"{"out": "o", "cond": "j1/first.png"}"#,
+    ] {
+        let (code, v) = http(port, "POST", "/api/generate", &[JSON], body).unwrap();
+        assert_eq!(code, 400, "{body}: {v}");
+    }
 }

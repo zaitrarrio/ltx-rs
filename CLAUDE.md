@@ -179,8 +179,13 @@ State and invariants only; the reasoning is in `docs/design.md`.
   seed?, width?, height?, frames?, fps?}` answering when `<out-dir>/<out>
   .y4m` (+ `.wav`) is written; the flags that decide what is loaded are the
   process's, the per-clip ones a request's defaults. One clip at a time, in
-  order; a failed clip is a 500 and the server stays up. Text-to-video
-  (+ audio) only: no `--cond`, two-stage, diffusion decoder or
+  order; a failed clip is a 500 and the server stays up. With
+  `--conditions` (the VAE encoder loaded too) a request's `cond {path,
+  index?, strength?, crf?}` is `generate --cond` from a file under
+  `--out-dir`: the same bytes as `generate --cond` on the synthetic CPU
+  stack, and a plain request on that engine the same bytes as without it
+  (`serve_takes_a_frame_condition_as_generate_does`). Not served: `chain`'s
+  stitching, two-stage, the diffusion decoder, `--cond-audio`,
   `--enhance-prompt`. For a supervisor on the same host (fastvideo-studio's
   pod): loopback by default, `out` confined to `--out-dir`, requests with
   an `Origin` or a non-JSON body refused. On the synthetic CPU stack the
