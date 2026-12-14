@@ -10,7 +10,8 @@
 //! - `GET /api/info`: `{engine, version, state: loading | ready | failed, ready, error, busy,
 //!   jobs_done, load_s, defaults}`.
 //! - `POST /api/generate` with a JSON object `{out, prompt?, seed?, width?, height?, frames?,
-//!   fps?}`: runs the clip and answers when it is written, `{out, y4m, wav?, width, height,
+//!   fps?, cond?}` (`cond: {path, index?, strength?, crf?}` with `--conditions`: a frame
+//!   condition from a file under `--out-dir`, as `generate --cond` takes it): runs the clip and answers when it is written, `{out, y4m, wav?, width, height,
 //!   frames, fps, steps, seed, seconds: {prompt, denoise, decode, audio, total}}`. `out` is a
 //!   relative name under `--out-dir` (no `..`): the clip is `<out-dir>/<out>.y4m` (+ `.wav`).
 //!   Requests run one at a time, in order.
@@ -38,6 +39,76 @@ pub struct ServeArgs {
     /// The directory every request's `out` is under.
     #[arg(long)]
     pub out_dir: PathBuf,
+    /// Load the video VAE's encoder too, so a request may carry a frame condition (`cond`:
+    /// image-to-video, or a clip continued from another's last frames).
+    #[arg(long, default_value_t = false)]
+    pub conditions: bool,
+}
+
+/// A request's frame condition: an image or a video (a file or a directory of frames) under
+/// `--out-dir`, at a latent index, as `generate --cond / --cond-index / --cond-strength /
+/// --cond-crf` take it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CondReq {
+    pub path: PathBuf,
+    pub index: isize,
+    pub strength: f32,
+    pub crf: u32,
+}
+
+/// `cond` of a request body: `{path, index?, strength?, crf?}`.
+pub fn request_cond(out_dir: &Path, body: &Value, enabled: bool) -> Result<Option<CondReq>> {
+    let c = match body.get("cond") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(c) => c,
+    };
+    if !enabled {
+        bail!("cond: this server was started without --conditions");
+    }
+    let Some(o) = c.as_object() else {
+        bail!("cond: an object {{path, index?, strength?, crf?}}");
+    };
+    for k in o.keys() {
+        if !["path", "index", "strength", "crf"].contains(&k.as_str()) {
+            bail!("cond: unknown field {k:?} (path, index, strength, crf)");
+        }
+    }
+    let path = o
+        .get("path")
+        .and_then(Value::as_str)
+        .context("cond.path: a file under --out-dir")?;
+    let path = out_path(out_dir, path).map_err(|_| {
+        anyhow::anyhow!(
+            "cond.path: a relative name under the server's --out-dir (no `..`), got {path:?}"
+        )
+    })?;
+    if !path.exists() {
+        bail!("cond.path: {} does not exist", path.display());
+    }
+    let index = match o.get("index") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_i64().context("cond.index: an integer")? as isize,
+    };
+    let strength = match o.get("strength") {
+        None | Some(Value::Null) => 1.0,
+        Some(v) => v
+            .as_f64()
+            .filter(|s| (0.0..=1.0).contains(s))
+            .context("cond.strength: in [0, 1]")? as f32,
+    };
+    let crf = match o.get("crf") {
+        None | Some(Value::Null) => crate::cond::LTX25_IMAGE_CRF,
+        Some(v) => v
+            .as_u64()
+            .filter(|c| *c <= 51)
+            .context("cond.crf: 0 (off) to 51")? as u32,
+    };
+    Ok(Some(CondReq {
+        path,
+        index,
+        strength,
+        crf,
+    }))
 }
 
 /// A request body over this is refused (a prompt is a few KiB).
@@ -54,6 +125,7 @@ struct Status {
 }
 
 type Reply = mpsc::Sender<(u16, Value)>;
+type JobMsg = (RunArgs, Option<CondReq>, Reply);
 
 /// `out` as a path under `dir`: relative, no `..`, no root, not empty.
 pub fn out_path(dir: &Path, out: &str) -> Result<PathBuf> {
@@ -80,8 +152,12 @@ pub fn request_args(base: &RunArgs, out_dir: &Path, body: &Value) -> Result<RunA
         }
     };
     for k in o.keys() {
-        if !["out", "prompt", "seed", "width", "height", "frames", "fps"].contains(&k.as_str()) {
-            bail!("unknown field {k:?} (out, prompt, seed, width, height, frames, fps)");
+        if ![
+            "out", "prompt", "seed", "width", "height", "frames", "fps", "cond",
+        ]
+        .contains(&k.as_str())
+        {
+            bail!("unknown field {k:?} (out, prompt, seed, width, height, frames, fps, cond)");
         }
     }
     let out = o
@@ -199,7 +275,7 @@ fn read_head(r: &mut BufReader<&TcpStream>) -> Result<Head> {
     Ok(h)
 }
 
-fn info(st: &Mutex<Status>, base: &RunArgs) -> Value {
+fn info(st: &Mutex<Status>, base: &RunArgs, conditions: bool) -> Value {
     let s = st.lock().unwrap();
     json!({
         "engine": "ltx",
@@ -211,6 +287,7 @@ fn info(st: &Mutex<Status>, base: &RunArgs) -> Value {
         "load_s": s.load_s,
         "busy": s.busy,
         "jobs_done": s.jobs_done,
+        "conditions": conditions,
         "defaults": {
             "width": base.width, "height": base.height, "frames": base.frames,
             "fps": base.fps, "seed": base.seed, "audio": !base.no_audio,
@@ -224,7 +301,8 @@ fn handle(
     st: &Mutex<Status>,
     base: &RunArgs,
     out_dir: &Path,
-    jobs: &mpsc::Sender<(RunArgs, Reply)>,
+    jobs: &mpsc::Sender<JobMsg>,
+    conditions: bool,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let mut r = BufReader::new(&stream);
@@ -240,7 +318,7 @@ fn handle(
         );
     }
     match (h.method.as_str(), h.path.as_str()) {
-        ("GET", "/api/info") => respond(&stream, 200, &info(st, base)),
+        ("GET", "/api/info") => respond(&stream, 200, &info(st, base, conditions)),
         ("POST", "/api/generate") => {
             if !h.json {
                 return respond(
@@ -270,13 +348,18 @@ fn handle(
             }
             let args = serde_json::from_slice::<Value>(&body)
                 .map_err(|e| anyhow::anyhow!("the body is not JSON: {e}"))
-                .and_then(|v| request_args(base, out_dir, &v));
-            let args = match args {
+                .and_then(|v| {
+                    Ok((
+                        request_args(base, out_dir, &v)?,
+                        request_cond(out_dir, &v, conditions)?,
+                    ))
+                });
+            let (args, cond) = match args {
                 Ok(a) => a,
                 Err(e) => return respond(&stream, 400, &json!({"error": format!("{e:#}")})),
             };
             let (tx, rx) = mpsc::channel();
-            if jobs.send((args, tx)).is_err() {
+            if jobs.send((args, cond, tx)).is_err() {
                 return respond(&stream, 503, &json!({"error": "the server is stopping"}));
             }
             // The clip takes as long as it takes; the caller sets its own timeout.
@@ -298,17 +381,34 @@ fn handle(
     }
 }
 
-fn one<B: Backend>(be: &B, a: &RunArgs, m: &crate::models::Loaded<B>) -> Result<Value> {
+fn one<B: Backend>(
+    be: &B,
+    a: &RunArgs,
+    cond: Option<&CondReq>,
+    m: &crate::models::Loaded<B>,
+) -> Result<Value> {
     if let Some(parent) = a.out.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let t0 = Instant::now();
     let opts = CondOpts {
-        crf: 0,
+        crf: cond.map_or(0, |c| c.crf),
         audio: None,
         noise_scale: None,
     };
-    let r = run::clip(be, a, m, vec![], &opts, None)?;
+    // As `generate --cond` builds it.
+    let conditions = match cond {
+        Some(c) => {
+            let (imgs, _) = crate::media::read_frames(&c.path)?;
+            vec![ltx_model::pipeline::FrameCondition {
+                frames: crate::cond::condition_frames(&imgs, c.crf)?,
+                index: c.index,
+                strength: c.strength,
+            }]
+        }
+        None => vec![],
+    };
+    let r = run::clip(be, a, m, conditions, &opts, None)?;
     let t = &r.timings;
     Ok(json!({
         "out": a.out,
@@ -347,19 +447,20 @@ pub fn serve<B: Backend>(be: &B, a: &RunArgs, s: &ServeArgs) -> Result<()> {
         state: "loading",
         ..Status::default()
     }));
-    let (tx, rx) = mpsc::channel::<(RunArgs, Reply)>();
+    let (tx, rx) = mpsc::channel::<JobMsg>();
+    let conditions = s.conditions;
     {
         let (st, base, out_dir) = (st.clone(), a.clone(), out_dir.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let (st, base, out_dir, tx) =
                     (st.clone(), base.clone(), out_dir.clone(), tx.clone());
-                std::thread::spawn(move || handle(stream, &st, &base, &out_dir, &tx));
+                std::thread::spawn(move || handle(stream, &st, &base, &out_dir, &tx, conditions));
             }
         });
     }
     let t0 = Instant::now();
-    let m = match a.load(be, false) {
+    let m = match a.load(be, s.conditions) {
         Ok(m) => m,
         Err(e) => {
             let mut g = st.lock().unwrap();
@@ -375,9 +476,9 @@ pub fn serve<B: Backend>(be: &B, a: &RunArgs, s: &ServeArgs) -> Result<()> {
         g.load_s = Some(load_s);
     }
     eprintln!("ltx serve: ready in {load_s:.1}s");
-    for (args, reply) in rx {
+    for (args, cond, reply) in rx {
         st.lock().unwrap().busy = true;
-        let r = one(be, &args, &m);
+        let r = one(be, &args, cond.as_ref(), &m);
         {
             let mut g = st.lock().unwrap();
             g.busy = false;
