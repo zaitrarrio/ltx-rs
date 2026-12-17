@@ -276,7 +276,7 @@ State and invariants only; the reasoning is in `docs/design.md`.
   approval. A RunPod pod without the volume (`scripts/runpod/pod.py GPU - -
   …`: no volume, any data centre) fetches the `LTX_R2="TREE[@REV][:SUB,…]
   …"` trees from `fv-weights/weights/<TREE>/` (the newest revision folder
-  unless pinned) onto `/w/<TREE>` with weights-rs's `weights plan -j 32`
+  unless pinned) onto `/w/<TREE>` with weights-rs's `weights plan -j 64`
   before READY, curl per file if that fails; with `/workspace/weights`
   mounted the boot uses the volume (`scripts/runpod/README.md`).
 - Tests: `cargo test --workspace` (WebGPU on lavapipe:

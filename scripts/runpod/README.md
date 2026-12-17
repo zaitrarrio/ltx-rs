@@ -26,7 +26,7 @@ the data centre (no `dataCenterId`: any data centre with stock):
 
 `make_boot.py` lists `fv-weights/weights/<TREE>/<REV>/`, presigns every
 object for 8 h and puts the plan (`URL SIZE /w/<TREE>/<path>`) into the
-boot script; the boot fetches it with weights-rs's `weights plan -j 32`
+boot script; the boot fetches it with weights-rs's `weights plan -j 64`
 (its release binary, or `<run>/bin/weights` when uploaded; any failure
 falls back to curl per file, skipping files already at their size) before
 READY and logs the size and seconds. `TREE@REV` pins a revision; without
