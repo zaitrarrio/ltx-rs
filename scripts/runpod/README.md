@@ -3,8 +3,9 @@
 The pod polls R2 (`h3-runs/<LTX_RUN>/cmd/N.sh`) and uploads each command's
 output; no SSH. The EU volume `fv-weights-h3-ltx-500` (`bz0ofkfx45`,
 EU-RO-1) holds the `ltx25` tree (`Lightricks/LTX-2.5-Diffusers`, add-only).
-R2 credentials: `CLOUDFLARE_API_KEY` plus `CLOUDFLARE_ACCOUNT_ID` /
-`CLOUDFLARE_TOKEN_ID` (the token's id from `/user/tokens/verify`).
+R2 credentials: `CLOUDFLARE_API_TOKEN` plus `CLOUDFLARE_ACCOUNT_ID` (default:
+the fv-weights account); `CLOUDFLARE_TOKEN_ID` is optional (else read from
+Cloudflare's verify endpoint).
 
     export LTX_RUN=ltx-runpod-$(date -u +%Y%m%d-%H%M)
     cargo build --release -p ltx-cli --no-default-features --features cuda
