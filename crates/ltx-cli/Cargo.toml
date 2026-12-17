@@ -15,6 +15,7 @@ ltx-wgpu = { version = "0.2.0", path = "../ltx-wgpu", optional = true }
 ltx-metal = { version = "0.2.0", path = "../ltx-metal", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde_json = "1.0.154"
+ureq = { version = "2", default-features = false, features = ["tls", "proxy-from-env"] }
 
 [features]
 default = ["wgpu", "metal"]

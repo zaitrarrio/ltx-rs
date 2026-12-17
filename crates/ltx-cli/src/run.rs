@@ -55,6 +55,12 @@ pub struct RunArgs {
     /// The int8 text encoder tree (default `<model-dir>/text_encoder_int8`).
     #[arg(long)]
     pub encoder_int8: Option<PathBuf>,
+    /// Gemma's states from text-encoder-rs at this URL (e.g.
+    /// https://text-encoding.media.gia.sh) instead of a local text encoder:
+    /// no `text_encoder*/` or tokenizer is read. The bearer token is
+    /// `LTX_TEXT_SERVICE_TOKEN`.
+    #[arg(long)]
+    pub text_service: Option<String>,
     /// native | int8 for the text connectors' block linears (a
     /// `connectors/` written by `ltx quantize` is read as stored).
     #[arg(long, default_value = "native")]
@@ -439,6 +445,7 @@ impl RunArgs {
             encoder: self.encoder_weights,
             encoder_int8: self.encoder_int8.clone(),
             connectors,
+            service: self.text_service.clone(),
         })
     }
 

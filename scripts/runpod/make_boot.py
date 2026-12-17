@@ -21,7 +21,7 @@ env (`terminate` below, which first uploads the command's output so far), and
 A pod without the volume (pod.py VOLUME `-`) gets its weights from R2:
 `LTX_R2="TREE[@REV][:SUB,SUB] ..."` names `fv-weights` trees, and the boot
 fetches them onto the container disk at /w/<TREE>/<path> with weights-rs's
-`weights plan` (`-j 32`; curl per file when the CLI fails) before READY.
+`weights plan` (`-j 64`, `LTX_WEIGHTS_JOBS`; curl per file when the CLI fails) before READY.
 TREE is the folder under `weights/` (a nested one such as
 `longlive-plug/wan22-ti2v-5b-cfg` too); its subfolders are revisions, and
 without `@REV` the one with the newest object (LastModified) is taken,
@@ -94,7 +94,9 @@ if plan:
     # The CLI: a build uploaded to <run>/LTX_WEIGHTS_BIN wins, else weights-rs's
     # static release binary (LTX_WEIGHTS_URL; "" falls back to curl per file).
     WBIN = os.environ.get("LTX_WEIGHTS_BIN", "bin/weights")
-    WURL = os.environ.get("LTX_WEIGHTS_URL", "https://github.com/zaitrarrio/weights-rs/releases/download/v0.1.0/weights-x86_64-linux")
+    WURL = os.environ.get("LTX_WEIGHTS_URL", "https://github.com/zaitrarrio/weights-rs/releases/download/v0.5.0/weights-x86_64-linux")
+    # -j 64: weights-rs docs/runs/2026-12-16-runpod-weights-v0.4.0 (R2 -> EU-RO-1, 6 GB: 16.1 s vs 18.7 s at 32).
+    WJOBS = int(os.environ.get("LTX_WEIGHTS_JOBS", "64"))
     try:
         s3.head_object(Bucket=B, Key=f"{run}/{WBIN}")
         wbin_url, wbin_from = get(B, f"{run}/{WBIN}"), f"{run}/{WBIN}"
@@ -109,7 +111,7 @@ if plan:
                 + ["EOF2", f"echo 'R2: {len(plan)} files, {sum(z for _, z, _ in plan)} bytes'; T0=$(date +%s)",
                    # Any failure of the CLI falls back to curl per file, skipping files already at their size.
                    (f"{{ curl -sfL -o /w/weights {shlex.quote(wbin_url)} && chmod +x /w/weights && "
-                    "{ /w/weights plan /root/r2-plan.txt -j 32 --progress 30 || { echo 'FAILED weights plan: curl per file'; false; }; }; } || "
+                    f"{{ /w/weights plan /root/r2-plan.txt -j {WJOBS} --progress 30 || {{ echo 'FAILED weights plan: curl per file'; false; }}; }}; }} || "
                     if wbin_url else "")
                    + "xargs -P 8 -n 3 sh -c '[ \"$(stat -c %s \"$2\" 2>/dev/null)\" = \"$1\" ] || "
                      "{ mkdir -p \"$(dirname \"$2\")\" && curl -sf --retry 5 -o \"$2\" \"$0\"; } || echo \"FAILED $2\"' < /root/r2-plan.txt",

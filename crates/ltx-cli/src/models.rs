@@ -28,12 +28,21 @@ use std::path::{Path, PathBuf};
 pub const MAX_TEXT: usize = 1024;
 
 pub struct Text<B: Backend> {
-    tokenizer: Option<Tokenizer>,
-    gemma: Gemma<B>,
-    /// The text encoder's shards when its layers are read per prompt.
-    layers: Option<SafetensorsDir>,
+    source: TextSource<B>,
     connectors: Connectors<B>,
     max_len: usize,
+}
+
+/// Where Gemma's hidden states come from.
+enum TextSource<B: Backend> {
+    Local {
+        tokenizer: Option<Tokenizer>,
+        gemma: Gemma<B>,
+        /// The text encoder's shards when its layers are read per prompt.
+        layers: Option<SafetensorsDir>,
+    },
+    /// text-encoder-rs (`--text-service`): no text encoder on this box.
+    Service(crate::textsvc::TextService),
 }
 
 impl<B: Backend> Text<B> {
@@ -48,29 +57,105 @@ impl<B: Backend> Text<B> {
         connectors: &Connectors<B>,
         prompt: &str,
     ) -> Result<TextContext<B>> {
-        let ids = match &self.tokenizer {
+        let (tokenizer, gemma, layers) = match &self.source {
+            TextSource::Local {
+                tokenizer,
+                gemma,
+                layers,
+            } => (tokenizer, gemma, layers),
+            TextSource::Service(svc) => {
+                return from_states(be, connectors, &svc.encode(prompt)?, self.max_len);
+            }
+        };
+        let ids = match tokenizer {
             Some(t) => t.encode(prompt, self.max_len)?,
             // Synthetic: bytes as ids in the tiny vocabulary.
             None => prompt
                 .trim()
                 .bytes()
                 .take(self.max_len)
-                .map(|b| b as u32 % self.gemma.cfg.vocab as u32)
+                .map(|b| b as u32 % gemma.cfg.vocab as u32)
                 .collect(),
         };
-        let layers = self
-            .layers
+        let layers = layers
             .as_ref()
             .map(|d| d as &dyn ltx_core::weights::WeightSource);
         Ok(ltx_text::encode_ids_from(
             be,
-            &self.gemma,
+            gemma,
             layers,
             connectors,
             &ids,
             self.max_len,
         )?)
     }
+
+    /// The states of `prompt` as the connectors take them, `[n, C]` per
+    /// hidden state (the tests compare a service's with the local path).
+    #[cfg(test)]
+    pub fn local_states(&self, be: &B, prompt: &str) -> Result<crate::textsvc::States> {
+        let TextSource::Local { gemma, .. } = &self.source else {
+            bail!("not a local text encoder");
+        };
+        let ids: Vec<u32> = prompt
+            .trim()
+            .bytes()
+            .take(self.max_len)
+            .map(|b| b as u32 % gemma.cfg.vocab as u32)
+            .collect();
+        let (n, c, k) = (ids.len(), gemma.cfg.hidden, gemma.cfg.states());
+        let mut data = vec![0f32; n * k * c];
+        gemma.encode(be, &ids, self.max_len - n, &mut |l: usize, buf: &B::Buf| {
+            let h = be.download(buf);
+            for r in 0..n {
+                let at = (r * k + l) * c;
+                data[at..at + c].copy_from_slice(&h[r * c..(r + 1) * c]);
+            }
+            Ok(())
+        })?;
+        Ok(crate::textsvc::States {
+            n,
+            dim: k * c,
+            data,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn with_service(self, svc: crate::textsvc::TextService) -> Self {
+        Self {
+            source: TextSource::Service(svc),
+            ..self
+        }
+    }
+}
+
+/// A service's states through the connectors (`ltx_text::encode_ids_from`
+/// with the states given).
+fn from_states<B: Backend>(
+    be: &B,
+    conn: &Connectors<B>,
+    s: &crate::textsvc::States,
+    max_len: usize,
+) -> Result<TextContext<B>> {
+    let (c, k) = (conn.cfg.caption_channels, conn.cfg.text_proj_in_factor);
+    if s.dim != k * c {
+        bail!(
+            "text service: {} values a token, the connectors take {k} states of {c}",
+            s.dim
+        );
+    }
+    if s.n > max_len {
+        bail!("text service: {} tokens, at most {max_len}", s.n);
+    }
+    let mut inp = conn.begin(be, s.n);
+    for l in 0..k {
+        let buf = match s.n {
+            0 => be.alloc(1),
+            _ => be.upload(&s.layer(l, c)),
+        };
+        conn.add_layer(be, &mut inp, l, &buf, 0)?;
+    }
+    Ok(conn.finish(be, inp, max_len)?)
 }
 
 fn dir(root: &Path, sub: &str) -> Result<SafetensorsDir> {
@@ -168,6 +253,9 @@ pub struct TextWeights {
     /// The connectors' block linears when `connectors/` stores them plain
     /// (native or int8; a stored file decides its own).
     pub connectors: WeightQuant,
+    /// `--text-service URL`: Gemma's states from text-encoder-rs; no
+    /// `text_encoder*/` or tokenizer is read.
+    pub service: Option<String>,
 }
 
 /// The text encoder directory and the format its unstored linears load in.
@@ -282,9 +370,14 @@ pub fn load<B: Backend>(be: &B, a: &LoadArgs) -> Result<Loaded<B>> {
                 vocoder,
             },
             text: Text {
-                tokenizer: None,
-                gemma,
-                layers: None,
+                source: match &a.text.service {
+                    Some(url) => TextSource::Service(crate::textsvc::TextService::new(url)?),
+                    None => TextSource::Local {
+                        tokenizer: None,
+                        gemma,
+                        layers: None,
+                    },
+                },
                 connectors,
                 max_len: 16,
             },
@@ -336,40 +429,55 @@ pub fn load<B: Backend>(be: &B, a: &LoadArgs) -> Result<Loaded<B>> {
     } else {
         (None, None)
     };
-    let (te_dir, te_quant) = text_encoder_dir(root, &a.text)?;
-    let te = SafetensorsDir::open(&te_dir).with_context(|| format!("open {}", te_dir.display()))?;
-    // Layers are read per prompt unless LTX_TEXT_RESIDENT=1 (23.9 GB in bf16).
-    // Resident when the device has room for the layers plus a reserve for
-    // activations and the VAE decode (`auto`, as h3-rs's encoder placement);
-    // else read per prompt (35 s per prompt on an RTX PRO 6000 from NVMe).
-    // `LTX_TEXT_RESIDENT=1 | 0` forces it.
-    let need: u64 = te
-        .files()
-        .iter()
-        .filter_map(|f| std::fs::metadata(f).ok().map(|m| m.len()))
-        .sum();
-    let reserve = 16u64 << 30;
-    let resident = match std::env::var("LTX_TEXT_RESIDENT").as_deref() {
-        Ok("1") => true,
-        Ok("0") => false,
-        _ => be
-            .memory_free()
-            .is_some_and(|free| free as u64 >= need + reserve),
+    // With --text-service no text encoder is on the box: its states come
+    // from text-encoder-rs per prompt.
+    let local = match &a.text.service {
+        Some(_) => {
+            eprintln!(
+                "text encoder: none (text-encoder-rs, {})",
+                crate::textsvc::ENCODER_ID
+            );
+            None
+        }
+        None => {
+            let (te_dir, te_quant) = text_encoder_dir(root, &a.text)?;
+            let te = SafetensorsDir::open(&te_dir)
+                .with_context(|| format!("open {}", te_dir.display()))?;
+            // Layers are read per prompt unless LTX_TEXT_RESIDENT=1 (23.9 GB in bf16).
+            // Resident when the device has room for the layers plus a reserve for
+            // activations and the VAE decode (`auto`, as h3-rs's encoder placement);
+            // else read per prompt (35 s per prompt on an RTX PRO 6000 from NVMe).
+            // `LTX_TEXT_RESIDENT=1 | 0` forces it.
+            let need: u64 = te
+                .files()
+                .iter()
+                .filter_map(|f| std::fs::metadata(f).ok().map(|m| m.len()))
+                .sum();
+            let reserve = 16u64 << 30;
+            let resident = match std::env::var("LTX_TEXT_RESIDENT").as_deref() {
+                Ok("1") => true,
+                Ok("0") => false,
+                _ => be
+                    .memory_free()
+                    .is_some_and(|free| free as u64 >= need + reserve),
+            };
+            eprintln!(
+                "text encoder: {} {} ({}, {:.1} GB; device free {})",
+                te_dir.display(),
+                if resident {
+                    "resident"
+                } else {
+                    "streamed per prompt"
+                },
+                stored_format(&te, te_quant),
+                need as f64 / 1e9,
+                be.memory_free()
+                    .map_or("unknown".into(), |f| format!("{:.1} GB", f as f64 / 1e9))
+            );
+            let gemma = Gemma::open(be, &te, GemmaConfig::ltx25(), te_quant, resident)?;
+            Some((gemma, (!resident).then_some(te)))
+        }
     };
-    eprintln!(
-        "text encoder: {} {} ({}, {:.1} GB; device free {})",
-        te_dir.display(),
-        if resident {
-            "resident"
-        } else {
-            "streamed per prompt"
-        },
-        stored_format(&te, te_quant),
-        need as f64 / 1e9,
-        be.memory_free()
-            .map_or("unknown".into(), |f| format!("{:.1} GB", f as f64 / 1e9))
-    );
-    let gemma = Gemma::open(be, &te, GemmaConfig::ltx25(), te_quant, resident)?;
     let cdir = dir(root, "connectors")?;
     eprintln!("connectors: {}", stored_format(&cdir, a.text.connectors));
     let connectors = with_lora(&cdir, &cl, "connectors", |w| {
@@ -400,9 +508,20 @@ pub fn load<B: Backend>(be: &B, a: &LoadArgs) -> Result<Loaded<B>> {
         }
         None => None,
     };
-    let tok = root.join("tokenizer").join("tokenizer.json");
-    let tokenizer =
-        Tokenizer::from_file(&tok).with_context(|| format!("tokenizer {}", tok.display()))?;
+    let source = match (local, &a.text.service) {
+        (Some((gemma, layers)), _) => {
+            let tok = root.join("tokenizer").join("tokenizer.json");
+            let tokenizer = Tokenizer::from_file(&tok)
+                .with_context(|| format!("tokenizer {}", tok.display()))?;
+            TextSource::Local {
+                tokenizer: Some(tokenizer),
+                gemma,
+                layers,
+            }
+        }
+        (None, Some(url)) => TextSource::Service(crate::textsvc::TextService::new(url)?),
+        (None, None) => unreachable!(),
+    };
     eprintln!(
         "all components loaded in {:.1}s",
         t0.elapsed().as_secs_f64()
@@ -417,9 +536,7 @@ pub fn load<B: Backend>(be: &B, a: &LoadArgs) -> Result<Loaded<B>> {
             vocoder,
         },
         text: Text {
-            tokenizer: Some(tokenizer),
-            gemma,
-            layers: (!resident).then_some(te),
+            source,
             connectors,
             max_len: MAX_TEXT,
         },
@@ -539,6 +656,90 @@ pub fn load_temporal_upsampler<B: Backend>(be: &B, a: &LoadArgs) -> Result<Laten
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A one-request-at-a-time HTTP server answering every POST with `blob`
+    /// after `fail` 503s; it records the requests' Authorization headers.
+    fn fake_service(
+        blob: Vec<u8>,
+        fail: usize,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rec = seen.clone();
+        std::thread::spawn(move || {
+            let mut left = fail;
+            for s in l.incoming().flatten() {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let (mut len, mut auth, mut line) = (0usize, String::new(), String::new());
+                r.read_line(&mut line).unwrap();
+                let path = line.split(' ').nth(1).unwrap_or("").to_string();
+                loop {
+                    line.clear();
+                    r.read_line(&mut line).unwrap();
+                    let t = line.trim_end();
+                    if t.is_empty() {
+                        break;
+                    }
+                    let (k, v) = t.split_once(':').unwrap();
+                    match k.to_ascii_lowercase().as_str() {
+                        "content-length" => len = v.trim().parse().unwrap(),
+                        "authorization" => auth = v.trim().to_string(),
+                        _ => {}
+                    }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                rec.lock().unwrap().push(format!("{path} {auth}"));
+                let mut s = s;
+                if left > 0 {
+                    left -= 1;
+                    s.write_all(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                } else {
+                    write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nX-Cache: miss\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", blob.len()).unwrap();
+                    s.write_all(&blob).unwrap();
+                }
+            }
+        });
+        (url, seen)
+    }
+
+    #[test]
+    fn a_text_services_states_give_the_local_encoders_context() {
+        let be = ltx_cpu::Cpu;
+        let args = || LoadArgs {
+            model_dir: None,
+            extras_dir: None,
+            synthetic: true,
+            quant: WeightQuant::Native,
+            audio: false,
+            encoder: false,
+            upsampler: false,
+            transformer_dir: None,
+            lora: Vec::new(),
+            text: TextWeights::default(),
+        };
+        let prompt = "  a red fox in the snow ";
+        let m = load(&be, &args()).unwrap();
+        let want = m.text.encode(&be, prompt).unwrap();
+        let st = m.text.local_states(&be, prompt).unwrap();
+        let (url, seen) = fake_service(crate::textsvc::pack_f32(st.n, st.dim, &st.data), 2);
+        // SAFETY: the only test that reads this variable.
+        unsafe { std::env::set_var("LTX_TEXT_SERVICE_TOKEN", "t0ken-for-the-test") };
+        let svc = crate::textsvc::TextService::new(&url).unwrap();
+        let got = m.text.with_service(svc).encode(&be, prompt).unwrap();
+        assert_eq!(got.seq_len, want.seq_len);
+        assert_eq!(be.download(&got.video), be.download(&want.video));
+        assert_eq!(be.download(&got.audio), be.download(&want.audio));
+        assert_eq!(got.mask, want.mask);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "two 503s waited out, then the states");
+        assert!(
+            seen.iter()
+                .all(|r| r == "/v1/gemma-4-12b/ltx2.5@v1/encode Bearer t0ken-for-the-test")
+        );
+    }
 
     #[test]
     fn components_fall_back_to_the_sibling_extras_tree() {
