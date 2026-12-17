@@ -1,5 +1,8 @@
 # 2026-12-17: LTX-2.5 time to a clip, with and without text-encoder-rs
 
+Two runs: the first (12:52 UTC) against the endpoints' old image, and a rerun (14:1x UTC)
+after text-encoder-rs#6 reached them. In the rerun the service won both rounds, by 103 s and 71 s.
+
 The question: on a RunPod box without the volume, how long does it take to get the first clip?
 Two ways are compared:
 - `local`: weights-rs fetches the whole `ltx25` tree (114.42 GB, 37 files), and Gemma 4 runs on
@@ -64,14 +67,45 @@ half done: the gateway had `WEIGHTS_CACHE_SIGN_KEY` (set 13:21:07) but the endpo
 the v0.4.0 image. Every first load failed with `weights-rs … exit status: 1` until the new image
 reached the endpoints.
 
+## Rerun after text-encoder-rs#6
+
+Same four rounds, prompts, plans and `cmd1.sh` on a new pod: RTX PRO 6000 Blackwell Server
+Edition (595.112.13, 600 W), EU-NL-1, 256 vCPUs, 2015 GB RAM, no volume. By then
+text-encoder-rs#6 was merged and every `te-*` endpoint ran `cuda-3dc0558` (weights-rs v0.5.0,
+plans through weights-rs's cache Worker with an R2 fallback per file). FlashBoot was on.
+
+| round | mode | fetched | fetch | components loaded | prompt encoded | generate | total |
+|---|---|---|---|---|---|---|---|
+| 1 | service | 90.47 GB | 90.0 s (1.01 GB/s) | 131.8 s | 22.52 s | 181.0 s | **271.0 s** |
+| 1 | local | 114.42 GB | 121.0 s (0.95 GB/s) | 226.5 s | 0.18 s | 252.8 s | **373.8 s** |
+| 2 | service | 90.47 GB | 97.2 s | 153.9 s | 27.61 s | 207.6 s | **304.8 s** |
+| 2 | local | 114.42 GB | 121.4 s | 226.9 s | 0.20 s | 254.3 s | **375.7 s** |
+
+- **The service won by 103 s and 71 s.**
+  - Fetch: 24 s shorter.
+  - Load: 73–95 s shorter.
+  - It waited 22–27 s for the service, against 174–320 s in the first run. Each request
+    reached the endpoint after more than its 120 s idle, as before. The encode took 65 / 44 ms
+    (x-cache miss, new prompts).
+- **The clips** (`strips-rerun.jpg`: service 1, local 1, service 2, local 2; every 30th frame)
+  are clean. Each service clip is the local one's scene frame for frame, apart from bf16
+  rounding of the states.
+- **Clip cost** as in the first run: denoise 5.9 s, decode 1.2 s, audio 0.15 s.
+- **A first load before the rerun** (14:00 UTC, from this container, to check the new image)
+  took about 350 s. The request was cut at 300 s, and its retry was answered in 50 s.
+  - The 22–27 s waits in the rerun therefore read as FlashBoot resuming a worker that already
+    had Gemma on its disk. The first run's workers fetched it through the gateway.
+  - Not checked: how long a worker that has never fetched Gemma takes with the new path.
+- **This pod's own fetch** ran at 0.93–1.01 GB/s against the first pod's 1.06–1.30 (another
+  data centre, 209–436 slow GETs cut against 17–123).
+
 ## Not measured
 
 - A warm service: the same rounds with the encoder already loaded, or with the request sent at
   boot so the worker's cold start overlaps the box's 85 s fetch and 114 s load.
-- The service after text-encoder-rs#6 is live on the endpoints.
-- The clips were not inspected by eye. `cmd1.sh` wrote all four frame strips to one key (a
+- The first run's clips were not inspected by eye. `cmd1.sh` wrote all four frame strips to one key (a
   presigned link filled before the loop variable existed), so none of them came back
-  (fixed in `cmd1.sh` since).
+  (fixed for the rerun).
 
 ## How the run was made
 
@@ -85,7 +119,8 @@ Files:
 - `plans.py`: writes the two presigned plans. They are credentials: 0600, never committed.
 - `case.sh`: one round.
 - `cmd1.sh`: the whole run. It holds `@GET:…@` / `@PUT:…@` placeholders that `render.py` fills.
-- `results.txt`, `log.txt`: the run's output.
+- `results.txt`, `log.txt`: the first run's output; `results-rerun.txt`, `log-rerun.txt`,
+  `strips-rerun.jpg`: the rerun's.
 
 To run:
 

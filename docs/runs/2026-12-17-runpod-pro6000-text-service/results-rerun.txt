@@ -1,0 +1,4 @@
+RESULT round=1 mode=service bytes=90468400855 fetch_s=90.0 generate_s=181.0 total_s=271.0 clip
+RESULT round=1 mode=local bytes=114420212478 fetch_s=121.0 generate_s=252.8 total_s=373.8 clip
+RESULT round=2 mode=service bytes=90468400855 fetch_s=97.2 generate_s=207.6 total_s=304.8 clip
+RESULT round=2 mode=local bytes=114420212478 fetch_s=121.4 generate_s=254.3 total_s=375.7 clip
