@@ -20,6 +20,7 @@ mod media;
 mod models;
 mod run;
 mod serve;
+mod textsvc;
 
 #[derive(Parser)]
 #[command(

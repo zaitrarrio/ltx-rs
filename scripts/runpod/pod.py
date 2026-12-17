@@ -17,6 +17,10 @@ The pod gets no account key: RunPod injects a pod-scoped RUNPOD_API_KEY,
 which is what terminates the pod through GraphQL (the boot's `terminate`);
 an account key in the pod's env would replace it, and RunPod rejects account
 keys from inside pods (401 `{"error":{}}`).
+
+`LTX_POD_ENV="K=V …"` adds variables to the pod's env. A secret goes in as a
+RunPod secret reference, never its value: `K={{ RUNPOD_SECRET_name }}` (the
+secret created in the RunPod console, Settings → Secrets).
 """
 import json
 import os
@@ -31,6 +35,9 @@ disk = int(sys.argv[6]) if len(sys.argv) > 6 else 300
 tries = int(sys.argv[7]) if len(sys.argv) > 7 else 90
 start = open(start_file).read().strip()
 s = json.dumps
+extra = [kv.split("=", 1) for kv in shlex.split(os.environ.get("LTX_POD_ENV", ""))]
+env = [{"key": "NVIDIA_DRIVER_CAPABILITIES", "value": "all"}] + [{"key": k, "value": v} for k, v in extra]
+env_q = ", ".join(f"{{key: {s(e['key'])}, value: {s(e['value'])}}}" for e in env)
 volume = f'networkVolumeId: {s(vol)}, volumeMountPath: "/workspace",' if vol != "-" else ""
 where = f"dataCenterId: {s(dc)}," if dc != "-" else ""
 q = f"""mutation {{ podFindAndDeployOnDemand(input: {{
@@ -38,7 +45,7 @@ q = f"""mutation {{ podFindAndDeployOnDemand(input: {{
   name: {s(name)}, imageName: "nvidia/cuda:12.8.1-runtime-ubuntu24.04",
   dockerArgs: {s("bash -c " + shlex.quote(start))}, containerDiskInGb: {disk}, volumeInGb: 0, ports: "",
   {volume}
-  env: [{{key: "NVIDIA_DRIVER_CAPABILITIES", value: "all"}}]
+  env: [{env_q}]
 }}) {{ id costPerHr machine {{ gpuDisplayName }} }} }}"""
 for i in range(tries):
     try:
