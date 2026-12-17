@@ -32,7 +32,7 @@ To run:
     python3 scripts/r2/rr.py upload D/case.sh case.sh
     python3 D/render.py D/cmd1.sh /tmp/cmd1.sh && python3 scripts/r2/rr.py cmd 1 /tmp/cmd1.sh
     LTX_POD_HOURS=2 python3 scripts/runpod/make_boot.py ltx-bin > /tmp/start.txt
-    LTX_POD_ENV='LTX_TEXT_SERVICE_TOKEN={{ RUNPOD_SECRET_<name> }}' \
+    LTX_POD_ENV="'LTX_TEXT_SERVICE_TOKEN={{ RUNPOD_SECRET_<name> }}'" \
       python3 scripts/runpod/pod.py "NVIDIA RTX PRO 6000 Blackwell Server Edition" - - ltx-rs /tmp/start.txt 300
 
 (`D` is this directory.)

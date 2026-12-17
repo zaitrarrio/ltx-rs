@@ -8,20 +8,25 @@ up() { curl -s -X PUT --upload-file "$1" "$2" >/dev/null; }
 nvidia-smi --query-gpu=name,driver_version,power.limit,memory.total --format=csv,noheader
 echo "cpus $(nproc) mem $(free -g | awk '/Mem/{print $2}')G dc ${RUNPOD_DC_ID:-?} disk $(df -h / | tail -1 | awk '{print $4}') free"
 curl -sfL -o /w/weights https://github.com/zaitrarrio/weights-rs/releases/download/v0.5.0/weights-x86_64-linux && chmod +x /w/weights && /w/weights --version
-curl -sf -o /root/plan-local.txt @GET:plan-local.txt@
-curl -sf -o /root/plan-service.txt @GET:plan-service.txt@
-curl -sf -o /root/case.sh @GET:case.sh@; . /root/case.sh
+curl -sf -o /root/plan-local.txt '@GET:plan-local.txt@'
+curl -sf -o /root/plan-service.txt '@GET:plan-service.txt@'
+curl -sf -o /root/case.sh '@GET:case.sh@'; . /root/case.sh
 TS=https://text-encoding.media.gia.sh
 [ -n "${LTX_TEXT_SERVICE_TOKEN:-}" ] && echo "service token: set" || echo "service token: MISSING"
 curl -s -o /dev/null -w "service health %{http_code} in %{time_total}s\n" $TS/v1/gemma-4-12b/ltx2.5@v1/health
+# The token, checked where it costs no GPU (the gateway answers check-ins itself).
+code=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Authorization: Bearer ${LTX_TEXT_SERVICE_TOKEN:-}" \
+  -H "Content-Type: application/json" -d '{"client":"ltx-rs"}' $TS/v1/gemma-4-12b/ltx2.5@v1/checkin)
+echo "service check-in: HTTP $code"
+[ "$code" = 200 ] || { echo "no usable service token: stopping"; terminate; sleep 600; }
 P1='A red fox trots through fresh snow at dawn in a quiet pine forest, its breath steaming, soft wind in the branches.'
 P2='An old fisherman mends a net on a wooden pier at sunset, gulls calling overhead, waves lapping against the posts.'
-N=1; case_run service "$P1"; up /root/res/results.txt @PUT:res/results.txt@
-N=1; case_run local "$P1";   up /root/res/results.txt @PUT:res/results.txt@
-N=2; case_run service "$P2"; up /root/res/results.txt @PUT:res/results.txt@
-N=2; case_run local "$P2";   up /root/res/results.txt @PUT:res/results.txt@
+N=1; case_run service "$P1"; up /root/res/results.txt '@PUT:res/results.txt@'
+N=1; case_run local "$P1";   up /root/res/results.txt '@PUT:res/results.txt@'
+N=2; case_run service "$P2"; up /root/res/results.txt '@PUT:res/results.txt@'
+N=2; case_run local "$P2";   up /root/res/results.txt '@PUT:res/results.txt@'
 for f in service-1 local-1 service-2 local-2; do
-  [ -s /root/res/$f.y4m ] && ffmpeg -y -loglevel error -i /root/res/$f.y4m -vf "select=not(mod(n\,30)),scale=320:-1,tile=5x1" -frames:v 1 /root/res/$f-strip.jpg && up /root/res/$f-strip.jpg @PUT:res/$f-strip.jpg@
+  [ -s /root/res/$f.y4m ] && ffmpeg -y -loglevel error -i /root/res/$f.y4m -vf "select=not(mod(n\,30)),scale=320:-1,tile=5x1" -frames:v 1 /root/res/$f-strip.jpg && up /root/res/$f-strip.jpg '@PUT:res/$f-strip.jpg@'
 done
 cat /root/res/results.txt
 terminate

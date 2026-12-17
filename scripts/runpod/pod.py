@@ -19,7 +19,7 @@ an account key in the pod's env would replace it, and RunPod rejects account
 keys from inside pods (401 `{"error":{}}`).
 
 `LTX_POD_ENV="K=V …"` adds variables to the pod's env. A secret goes in as a
-RunPod secret reference, never its value: `K={{ RUNPOD_SECRET_name }}` (the
+RunPod secret reference, never its value: `'K={{ RUNPOD_SECRET_name }}'`, quoted (the
 secret created in the RunPod console, Settings → Secrets).
 """
 import json
