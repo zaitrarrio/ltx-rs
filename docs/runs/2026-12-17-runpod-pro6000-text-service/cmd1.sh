@@ -29,8 +29,11 @@ N=1; case_run service "$P1"; up /root/res/results.txt '@PUT:res/results.txt@'
 N=1; case_run local "$P1";   up /root/res/results.txt '@PUT:res/results.txt@'
 N=2; case_run service "$P2"; up /root/res/results.txt '@PUT:res/results.txt@'
 N=2; case_run local "$P2";   up /root/res/results.txt '@PUT:res/results.txt@'
-for f in service-1 local-1 service-2 local-2; do
-  [ -s /root/res/$f.y4m ] && ffmpeg -y -loglevel error -i /root/res/$f.y4m -vf "select=not(mod(n\,30)),scale=320:-1,tile=5x1" -frames:v 1 /root/res/$f-strip.jpg && up /root/res/$f-strip.jpg '@PUT:res/$f-strip.jpg@'
-done
+# one placeholder per strip: render.py fills them before the shell runs, so no loop variable
+strip() { [ -s /root/res/$1.y4m ] && ffmpeg -y -loglevel error -i /root/res/$1.y4m -vf "select=not(mod(n\,30)),scale=320:-1,tile=5x1" -frames:v 1 /root/res/$1-strip.jpg && up /root/res/$1-strip.jpg "$2"; }
+strip service-1 '@PUT:res/service-1-strip.jpg@'
+strip local-1 '@PUT:res/local-1-strip.jpg@'
+strip service-2 '@PUT:res/service-2-strip.jpg@'
+strip local-2 '@PUT:res/local-2-strip.jpg@'
 cat /root/res/results.txt
 terminate

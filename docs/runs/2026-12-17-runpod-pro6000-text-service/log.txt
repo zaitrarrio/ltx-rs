@@ -1,0 +1,201 @@
+NVIDIA RTX PRO 6000 Blackwell Server Edition, 595.112.07, 600.00 W, 97887 MiB
+cpus 256 mem 1007G dc EUR-IS-2 disk 300G free
+weights 0.5.0
+service token: set
+service health 200 in 0.291333s
+service check-in: HTTP 200
+/root/case.sh: line 7: /proc/sys/vm/drop_caches: Read-only file system
+== round 1 service 12:52:29
+weights: /w/ltx25/connectors/diffusion_pytorch_model.safetensors range 26: cut a slow GET (3.30 MB/s after 7.9 s (recent ranges 34 MB/s)), 26222592 bytes in, 40886272 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 19: cut a slow GET (0.21 MB/s after 7.7 s (recent ranges 37 MB/s)), 1581056 bytes in, 65527808 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 7: cut a slow GET (4.93 MB/s after 8.0 s (recent ranges 37 MB/s)), 39460864 bytes in, 27648000 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 27: cut a slow GET (0.22 MB/s after 7.3 s (recent ranges 37 MB/s)), 1581056 bytes in, 65527808 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 102: cut a slow GET (0.93 MB/s after 8.5 s (recent ranges 32 MB/s)), 7872512 bytes in, 59236352 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 52: cut a slow GET (6.60 MB/s after 9.8 s (recent ranges 27 MB/s)), 64593857 bytes in, 2515007 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00002-of-00004.safetensors range 16: cut a slow GET (1.27 MB/s after 7.5 s (recent ranges 36 MB/s)), 9576448 bytes in, 57532416 to go; fetching the rest again
+weights: 37.3 / 90.5 GB, 1.20 GB/s
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00002-of-00004.safetensors range 53: cut a slow GET (8.59 MB/s after 7.4 s (recent ranges 37 MB/s)), 63250432 bytes in, 3858432 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00002-of-00004.safetensors range 144: cut a slow GET (3.65 MB/s after 8.4 s (recent ranges 32 MB/s)), 30613504 bytes in, 36495360 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 26: cut a slow GET (0.21 MB/s after 7.8 s (recent ranges 35 MB/s)), 1646592 bytes in, 65462272 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 69: cut a slow GET (1.57 MB/s after 7.3 s (recent ranges 40 MB/s)), 11476992 bytes in, 55631872 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 75: cut a slow GET (5.76 MB/s after 7.1 s (recent ranges 40 MB/s)), 40837120 bytes in, 26271744 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 105: cut a slow GET (0.55 MB/s after 10.1 s (recent ranges 32 MB/s)), 5513216 bytes in, 61595648 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 112: cut a slow GET (1.62 MB/s after 9.9 s (recent ranges 32 MB/s)), 15933440 bytes in, 51175424 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 2: cut a slow GET (3.44 MB/s after 8.1 s (recent ranges 34 MB/s)), 27795456 bytes in, 39313408 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 21: cut a slow GET (4.44 MB/s after 7.4 s (recent ranges 36 MB/s)), 32972800 bytes in, 34136064 to go; fetching the rest again
+weights: 77.1 / 90.5 GB, 1.26 GB/s
+weights: /w/ltx25/vocoder/config.json range 0: cut a slow GET (0.00 MB/s after 4.7 s (recent ranges 26 MB/s)), 1478 bytes in, 0 to go; fetching the rest again
+weights: 26 files (0 already complete), 90.47 GB moved of 90.47 GB in 85.0 s (1.06 GB/s), 17 slow GETs cut, 67 tail splits
+transformer: native at load
+transformer (/w/ltx25/transformer) loaded in 90.5s
+text encoder: none (text-encoder-rs, gemma-4-12b/ltx2.5@v1)
+connectors: native at load
+all components loaded in 114.2s
+text service: 25 tokens x 188160 in 174.16s (1 tries, x-cache miss, encode 135.83 ms, 9.4 MB)
+guidance off
+prompt encoded in 174.35s; 8 steps
+condition encode 0.00s, denoise 5.91s (8 steps, 0.74s/step), decode 1.25s, audio 0.15s
+wrote /root/res/service-1.y4m (121 frames 832x480)
+wrote /root/res/service-1.wav (5.01 s at 48000 Hz)
+RESULT round=1 mode=service bytes=90468400855 fetch_s=85.0 generate_s=315.8 total_s=400.8 clip
+/root/case.sh: line 7: /proc/sys/vm/drop_caches: Read-only file system
+== round 1 local 12:59:11
+weights: /w/ltx25/connectors/diffusion_pytorch_model.safetensors range 2: cut a slow GET (0.38 MB/s after 7.9 s (recent ranges 33 MB/s)), 2957312 bytes in, 64151552 to go; fetching the rest again
+weights: /w/ltx25/connectors/diffusion_pytorch_model.safetensors range 27: cut a slow GET (1.91 MB/s after 8.0 s (recent ranges 32 MB/s)), 15278080 bytes in, 51830784 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 0: cut a slow GET (1.29 MB/s after 7.6 s (recent ranges 34 MB/s)), 9887744 bytes in, 57221120 to go; fetching the rest again
+weights: 45.9 / 114.4 GB, 1.47 GB/s
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 18: cut a slow GET (4.30 MB/s after 8.8 s (recent ranges 30 MB/s)), 37793472 bytes in, 29315392 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 142: cut a slow GET (0.57 MB/s after 9.3 s (recent ranges 27 MB/s)), 5316608 bytes in, 61792256 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 140: cut a slow GET (0.31 MB/s after 9.3 s (recent ranges 27 MB/s)), 2924544 bytes in, 64184320 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 7: cut a slow GET (3.34 MB/s after 9.3 s (recent ranges 27 MB/s)), 31055872 bytes in, 36052992 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 5: cut a slow GET (1.13 MB/s after 9.5 s (recent ranges 27 MB/s)), 10657792 bytes in, 56451072 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 2: cut a slow GET (4.35 MB/s after 9.5 s (recent ranges 27 MB/s)), 41492480 bytes in, 25616384 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 9: cut a slow GET (0.61 MB/s after 9.5 s (recent ranges 27 MB/s)), 5824512 bytes in, 61284352 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 12: cut a slow GET (0.51 MB/s after 9.3 s (recent ranges 27 MB/s)), 4792320 bytes in, 62316544 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 14: cut a slow GET (0.97 MB/s after 9.4 s (recent ranges 26 MB/s)), 9084928 bytes in, 58023936 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 17: cut a slow GET (1.89 MB/s after 9.4 s (recent ranges 26 MB/s)), 17702912 bytes in, 49405952 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 23: cut a slow GET (0.71 MB/s after 9.4 s (recent ranges 26 MB/s)), 6725632 bytes in, 60383232 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 20: cut a slow GET (0.57 MB/s after 9.5 s (recent ranges 26 MB/s)), 5447680 bytes in, 61661184 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 25: cut a slow GET (0.60 MB/s after 9.4 s (recent ranges 26 MB/s)), 5644288 bytes in, 61464576 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 27: cut a slow GET (0.38 MB/s after 9.5 s (recent ranges 26 MB/s)), 3612672 bytes in, 63496192 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 31: cut a slow GET (0.38 MB/s after 9.3 s (recent ranges 26 MB/s)), 3481600 bytes in, 63627264 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 29: cut a slow GET (0.44 MB/s after 9.5 s (recent ranges 26 MB/s)), 4136960 bytes in, 62971904 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 35: cut a slow GET (0.28 MB/s after 9.3 s (recent ranges 26 MB/s)), 2629632 bytes in, 64479232 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 33: cut a slow GET (0.41 MB/s after 9.5 s (recent ranges 26 MB/s)), 3923968 bytes in, 63184896 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 37: cut a slow GET (0.44 MB/s after 9.6 s (recent ranges 26 MB/s)), 4202496 bytes in, 62906368 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 74: cut a slow GET (5.04 MB/s after 4.6 s (recent ranges 26 MB/s)), 22978560 bytes in, 1469056 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 39: cut a slow GET (0.47 MB/s after 9.6 s (recent ranges 25 MB/s)), 4530176 bytes in, 62578688 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 53: cut a slow GET (2.56 MB/s after 13.1 s (recent ranges 19 MB/s)), 33628160 bytes in, 33480704 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 57: cut a slow GET (4.69 MB/s after 12.5 s (recent ranges 19 MB/s)), 58691264 bytes in, 8417600 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 44: cut a slow GET (3.06 MB/s after 13.7 s (recent ranges 19 MB/s)), 41869312 bytes in, 25239552 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 70: cut a slow GET (4.01 MB/s after 10.4 s (recent ranges 26 MB/s)), 41771008 bytes in, 25337856 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 72: cut a slow GET (4.71 MB/s after 9.8 s (recent ranges 26 MB/s)), 46219264 bytes in, 20889600 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00008.safetensors range 68: cut a slow GET (5.19 MB/s after 10.8 s (recent ranges 26 MB/s)), 56115191 bytes in, 10993673 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00002-of-00004.safetensors range 43: cut a slow GET (0.29 MB/s after 8.7 s (recent ranges 29 MB/s)), 2498560 bytes in, 64610304 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 6: cut a slow GET (6.21 MB/s after 8.8 s (recent ranges 30 MB/s)), 54796288 bytes in, 12312576 to go; fetching the rest again
+weights: 75.9 / 114.4 GB, 1.24 GB/s
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 36: cut a slow GET (0.40 MB/s after 8.5 s (recent ranges 31 MB/s)), 3416064 bytes in, 63692800 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 39: cut a slow GET (6.82 MB/s after 8.6 s (recent ranges 31 MB/s)), 58793984 bytes in, 8314880 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 64: cut a slow GET (0.34 MB/s after 8.9 s (recent ranges 29 MB/s)), 3022848 bytes in, 64086016 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 66: cut a slow GET (6.40 MB/s after 8.8 s (recent ranges 29 MB/s)), 56500224 bytes in, 10608640 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 77: cut a slow GET (4.01 MB/s after 8.9 s (recent ranges 28 MB/s)), 35659776 bytes in, 31449088 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 114: cut a slow GET (1.03 MB/s after 9.6 s (recent ranges 26 MB/s)), 9904128 bytes in, 57204736 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00008.safetensors range 63: cut a slow GET (5.24 MB/s after 9.4 s (recent ranges 27 MB/s)), 49487872 bytes in, 17620992 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00008.safetensors range 57: cut a slow GET (1.68 MB/s after 10.7 s (recent ranges 27 MB/s)), 18030592 bytes in, 49078272 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 77: cut a slow GET (3.20 MB/s after 8.2 s (recent ranges 27 MB/s)), 26279936 bytes in, 5169152 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 31: cut a slow GET (3.44 MB/s after 7.3 s (recent ranges 43 MB/s)), 25239552 bytes in, 41869312 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 55: cut a slow GET (6.53 MB/s after 6.5 s (recent ranges 45 MB/s)), 42344448 bytes in, 24764416 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 48: cut a slow GET (4.74 MB/s after 6.6 s (recent ranges 45 MB/s)), 31334400 bytes in, 35774464 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 36: cut a slow GET (2.50 MB/s after 7.3 s (recent ranges 45 MB/s)), 18227200 bytes in, 48881664 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 54: cut a slow GET (1.32 MB/s after 6.7 s (recent ranges 45 MB/s)), 8790016 bytes in, 58318848 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 67: cut a slow GET (0.46 MB/s after 6.2 s (recent ranges 45 MB/s)), 2826240 bytes in, 64282624 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 79: cut a slow GET (6.99 MB/s after 5.8 s (recent ranges 46 MB/s)), 40706048 bytes in, 26402816 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 41: cut a slow GET (0.99 MB/s after 7.0 s (recent ranges 46 MB/s)), 6955008 bytes in, 60153856 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 78: cut a slow GET (2.82 MB/s after 6.0 s (recent ranges 46 MB/s)), 16982016 bytes in, 50126848 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 31: cut a slow GET (0.76 MB/s after 5.7 s (recent ranges 34 MB/s)), 4325376 bytes in, 37543936 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 78: cut a slow GET (0.18 MB/s after 6.7 s (recent ranges 30 MB/s)), 1179648 bytes in, 48947200 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 67: cut a slow GET (0.52 MB/s after 8.3 s (recent ranges 27 MB/s)), 4325376 bytes in, 59957248 to go; fetching the rest again
+weights: 106.0 / 114.4 GB, 1.16 GB/s
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00007-of-00008.safetensors range 22: cut a slow GET (3.62 MB/s after 11.6 s (recent ranges 20 MB/s)), 41885696 bytes in, 25223168 to go; fetching the rest again
+weights: 37 files (0 already complete), 114.42 GB moved of 114.42 GB in 101.6 s (1.13 GB/s), 54 slow GETs cut, 41 tail splits
+transformer: native at load
+transformer (/w/ltx25/transformer) loaded in 91.6s
+text encoder: /w/ltx25/text_encoder resident (native at load, 23.9 GB; device free 62.2 GB)
+connectors: native at load
+all components loaded in 193.5s
+guidance off
+prompt encoded in 0.17s; 8 steps
+condition encode 0.00s, denoise 5.90s (8 steps, 0.74s/step), decode 1.26s, audio 0.15s
+wrote /root/res/local-1.y4m (121 frames 832x480)
+wrote /root/res/local-1.wav (5.01 s at 48000 Hz)
+RESULT round=1 mode=local bytes=114420212478 fetch_s=101.6 generate_s=221.3 total_s=323.0 clip
+/root/case.sh: line 7: /proc/sys/vm/drop_caches: Read-only file system
+== round 2 service 13:04:35
+weights: /w/ltx25/connectors/diffusion_pytorch_model.safetensors range 58: cut a slow GET (2.79 MB/s after 8.0 s (recent ranges 33 MB/s)), 22224896 bytes in, 44883968 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 48: cut a slow GET (0.24 MB/s after 7.5 s (recent ranges 36 MB/s)), 1777664 bytes in, 65331200 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 86: cut a slow GET (0.78 MB/s after 7.6 s (recent ranges 34 MB/s)), 5906432 bytes in, 61202432 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 106: cut a slow GET (5.57 MB/s after 7.5 s (recent ranges 34 MB/s)), 41754624 bytes in, 25354240 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 132: cut a slow GET (1.50 MB/s after 9.5 s (recent ranges 26 MB/s)), 14295040 bytes in, 52813824 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 147: cut a slow GET (0.67 MB/s after 9.1 s (recent ranges 27 MB/s)), 6103040 bytes in, 61005824 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 133: cut a slow GET (0.55 MB/s after 9.7 s (recent ranges 27 MB/s)), 5382144 bytes in, 61726720 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00002-of-00004.safetensors range 25: cut a slow GET (1.31 MB/s after 7.6 s (recent ranges 35 MB/s)), 9969664 bytes in, 57139200 to go; fetching the rest again
+weights: 41.1 / 90.5 GB, 1.31 GB/s
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00002-of-00004.safetensors range 97: cut a slow GET (2.33 MB/s after 8.0 s (recent ranges 32 MB/s)), 18554880 bytes in, 48553984 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 49: cut a slow GET (0.22 MB/s after 9.1 s (recent ranges 29 MB/s)), 2039808 bytes in, 65069056 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 80: cut a slow GET (3.99 MB/s after 8.9 s (recent ranges 29 MB/s)), 35528704 bytes in, 31580160 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 102: cut a slow GET (1.33 MB/s after 9.0 s (recent ranges 28 MB/s)), 11935744 bytes in, 55173120 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 103: cut a slow GET (5.44 MB/s after 9.1 s (recent ranges 28 MB/s)), 49618944 bytes in, 17489920 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 139: cut a slow GET (2.49 MB/s after 9.3 s (recent ranges 27 MB/s)), 23142400 bytes in, 43966464 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 140: cut a slow GET (0.68 MB/s after 9.6 s (recent ranges 26 MB/s)), 6561792 bytes in, 60547072 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 141: cut a slow GET (3.80 MB/s after 9.8 s (recent ranges 25 MB/s)), 37298176 bytes in, 29810688 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 1: cut a slow GET (8.05 MB/s after 7.7 s (recent ranges 33 MB/s)), 62070784 bytes in, 5038080 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 140: cut a slow GET (2.38 MB/s after 7.3 s (recent ranges 34 MB/s)), 17367040 bytes in, 43180032 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 36: cut a slow GET (0.26 MB/s after 7.2 s (recent ranges 36 MB/s)), 1843200 bytes in, 65265664 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 60: cut a slow GET (0.11 MB/s after 6.5 s (recent ranges 39 MB/s)), 729088 bytes in, 66379776 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 45: cut a slow GET (6.96 MB/s after 7.1 s (recent ranges 39 MB/s)), 49569792 bytes in, 17539072 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 121: cut a slow GET (3.50 MB/s after 4.3 s (recent ranges 38 MB/s)), 15015936 bytes in, 3088824 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 96: cut a slow GET (0.04 MB/s after 7.0 s (recent ranges 40 MB/s)), 270336 bytes in, 66838528 to go; fetching the rest again
+weights: 77.8 / 90.5 GB, 1.27 GB/s
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00005-of-00008.safetensors range 53: cut a slow GET (8.37 MB/s after 7.2 s (recent ranges 45 MB/s)), 60229440 bytes in, 6879424 to go; fetching the rest again
+weights: 26 files (0 already complete), 90.47 GB moved of 90.47 GB in 70.2 s (1.29 GB/s), 24 slow GETs cut, 4 tail splits
+transformer: native at load
+transformer (/w/ltx25/transformer) loaded in 95.3s
+text encoder: none (text-encoder-rs, gemma-4-12b/ltx2.5@v1)
+connectors: native at load
+all components loaded in 118.9s
+text service: 26 tokens x 188160 in 320.10s (1 tries, x-cache miss, encode 157.92 ms, 9.8 MB)
+guidance off
+prompt encoded in 320.30s; 8 steps
+condition encode 0.00s, denoise 5.91s (8 steps, 0.74s/step), decode 1.26s, audio 0.15s
+wrote /root/res/service-2.y4m (121 frames 832x480)
+wrote /root/res/service-2.wav (5.01 s at 48000 Hz)
+RESULT round=2 mode=service bytes=90468400855 fetch_s=70.2 generate_s=466.5 total_s=536.7 clip
+/root/case.sh: line 7: /proc/sys/vm/drop_caches: Read-only file system
+== round 2 local 13:13:33
+weights: /w/ltx25/connectors/diffusion_pytorch_model.safetensors range 40: cut a slow GET (1.95 MB/s after 9.1 s (recent ranges 26 MB/s)), 17702912 bytes in, 49405952 to go; fetching the rest again
+weights: /w/ltx25/connectors/diffusion_pytorch_model.safetensors range 85: cut a slow GET (3.63 MB/s after 9.2 s (recent ranges 26 MB/s)), 33300480 bytes in, 33808384 to go; fetching the rest again
+weights: 28.4 / 114.4 GB, 0.92 GB/s
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 36: cut a slow GET (10.13 MB/s after 5.9 s (recent ranges 42 MB/s)), 59334656 bytes in, 7774208 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 39: cut a slow GET (6.45 MB/s after 5.9 s (recent ranges 42 MB/s)), 38150135 bytes in, 28958729 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 33: cut a slow GET (9.44 MB/s after 6.2 s (recent ranges 42 MB/s)), 58777600 bytes in, 8331264 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 43: cut a slow GET (6.42 MB/s after 5.9 s (recent ranges 42 MB/s)), 38027264 bytes in, 29081600 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 41: cut a slow GET (10.17 MB/s after 6.0 s (recent ranges 42 MB/s)), 61325312 bytes in, 5783552 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 45: cut a slow GET (7.17 MB/s after 6.1 s (recent ranges 42 MB/s)), 43540462 bytes in, 23568402 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 74: cut a slow GET (0.59 MB/s after 4.0 s (recent ranges 45 MB/s)), 2367488 bytes in, 17918484 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 48: cut a slow GET (5.19 MB/s after 6.1 s (recent ranges 45 MB/s)), 31408128 bytes in, 35700736 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 51: cut a slow GET (4.07 MB/s after 6.1 s (recent ranges 45 MB/s)), 24682487 bytes in, 42426377 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 56: cut a slow GET (0.96 MB/s after 5.5 s (recent ranges 48 MB/s)), 5251072 bytes in, 61857792 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 54: cut a slow GET (0.79 MB/s after 5.7 s (recent ranges 48 MB/s)), 4464640 bytes in, 62644224 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 58: cut a slow GET (0.97 MB/s after 5.5 s (recent ranges 48 MB/s)), 5316608 bytes in, 61792256 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 60: cut a slow GET (0.86 MB/s after 5.4 s (recent ranges 48 MB/s)), 4661248 bytes in, 62447616 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 64: cut a slow GET (1.95 MB/s after 5.3 s (recent ranges 48 MB/s)), 10362880 bytes in, 56745984 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 70: cut a slow GET (2.01 MB/s after 5.4 s (recent ranges 48 MB/s)), 10797056 bytes in, 56311808 to go; fetching the rest again
+weights: /w/ltx25/text_encoder/model-00004-of-00005.safetensors range 68: cut a slow GET (3.05 MB/s after 5.5 s (recent ranges 48 MB/s)), 16801792 bytes in, 50307072 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00001-of-00004.safetensors range 107: cut a slow GET (4.80 MB/s after 7.4 s (recent ranges 34 MB/s)), 35594240 bytes in, 31514624 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00002-of-00004.safetensors range 57: cut a slow GET (1.68 MB/s after 7.0 s (recent ranges 38 MB/s)), 11804672 bytes in, 55304192 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00002-of-00004.safetensors range 105: cut a slow GET (1.26 MB/s after 7.3 s (recent ranges 34 MB/s)), 9183232 bytes in, 57925632 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00002-of-00004.safetensors range 134: cut a slow GET (0.18 MB/s after 7.4 s (recent ranges 35 MB/s)), 1318912 bytes in, 65789952 to go; fetching the rest again
+weights: 74.2 / 114.4 GB, 1.22 GB/s
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 49: cut a slow GET (0.76 MB/s after 8.0 s (recent ranges 33 MB/s)), 6037504 bytes in, 61071360 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 45: cut a slow GET (1.28 MB/s after 8.1 s (recent ranges 33 MB/s)), 10362880 bytes in, 56745984 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 122: cut a slow GET (1.60 MB/s after 8.3 s (recent ranges 30 MB/s)), 13312000 bytes in, 53796864 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00004.safetensors range 128: cut a slow GET (5.57 MB/s after 8.0 s (recent ranges 31 MB/s)), 44834816 bytes in, 22274048 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00003-of-00008.safetensors range 6: cut a slow GET (0.00 MB/s after 7.7 s (recent ranges 33 MB/s)), 2238 bytes in, 67106626 to go; fetching the rest again
+weights: /w/ltx25/transformer/diffusion_pytorch_model-00004-of-00004.safetensors range 38: cut a slow GET (1.94 MB/s after 7.4 s (recent ranges 34 MB/s)), 14295040 bytes in, 52813824 to go; fetching the rest again
+weights: 37 files (0 already complete), 114.42 GB moved of 114.42 GB in 87.9 s (1.30 GB/s), 28 slow GETs cut, 6 tail splits
+transformer: native at load
+transformer (/w/ltx25/transformer) loaded in 108.2s
+text encoder: /w/ltx25/text_encoder resident (native at load, 23.9 GB; device free 62.2 GB)
+connectors: native at load
+all components loaded in 211.4s
+guidance off
+prompt encoded in 0.15s; 8 steps
+condition encode 0.00s, denoise 5.89s (8 steps, 0.74s/step), decode 1.25s, audio 0.15s
+wrote /root/res/local-2.y4m (121 frames 832x480)
+wrote /root/res/local-2.wav (5.01 s at 48000 Hz)
+RESULT round=2 mode=local bytes=114420212478 fetch_s=87.9 generate_s=239.0 total_s=326.9 clip
+RESULT round=1 mode=service bytes=90468400855 fetch_s=85.0 generate_s=315.8 total_s=400.8 clip
+RESULT round=1 mode=local bytes=114420212478 fetch_s=101.6 generate_s=221.3 total_s=323.0 clip
+RESULT round=2 mode=service bytes=90468400855 fetch_s=70.2 generate_s=466.5 total_s=536.7 clip
+RESULT round=2 mode=local bytes=114420212478 fetch_s=87.9 generate_s=239.0 total_s=326.9 clip
+
