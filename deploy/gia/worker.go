@@ -5,8 +5,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"log"
 	"mime"
@@ -23,14 +27,60 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	maxTextBody        = 32768
+	maxReferenceBytes  = 1 << 20
+	maxReferenceBase64 = ((maxReferenceBytes + 2) / 3) * 4
+	maxGenerateBody    = 1425000
+)
+
+// condition is internal only. A caller cannot choose paths, indices, strength,
+// or recompression settings. The compact renderer image lacks FFmpeg's H.264
+// decoder, so CRF zero deliberately preserves the reference pixels.
+type condition struct {
+	Path     string  `json:"path"`
+	Index    int     `json:"index"`
+	Strength float64 `json:"strength"`
+	CRF      int     `json:"crf"`
+}
+
 type job struct {
-	Prompt string `json:"prompt"`
-	Seed   uint32 `json:"seed"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-	Frames int    `json:"frames"`
-	FPS    int    `json:"fps"`
-	Out    string `json:"out"`
+	Prompt string     `json:"prompt"`
+	Seed   uint32     `json:"seed"`
+	Width  int        `json:"width"`
+	Height int        `json:"height"`
+	Frames int        `json:"frames"`
+	FPS    int        `json:"fps"`
+	Out    string     `json:"out"`
+	Cond   *condition `json:"cond,omitempty"`
+	imageBytes []byte
+	imageExt   string
+}
+
+// Only canonical standard base64, JPEG and PNG at the fixed canvas are
+// allowed. Check dimensions before decoding pixels (decompression safety),
+// then decode once to reject truncated/corrupt data before GPU admission.
+func reference(raw json.RawMessage) ([]byte, string, bool) {
+	var encoded string
+	if json.Unmarshal(raw, &encoded) != nil || len(encoded) == 0 || len(encoded) > maxReferenceBase64 {
+		return nil, "", false
+	}
+	b, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(b) == 0 || len(b) > maxReferenceBytes || base64.StdEncoding.EncodeToString(b) != encoded {
+		return nil, "", false
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
+	if err != nil || cfg.Width != 832 || cfg.Height != 480 || (format != "jpeg" && format != "png") {
+		return nil, "", false
+	}
+	im, decodedFormat, err := image.Decode(bytes.NewReader(b))
+	if err != nil || decodedFormat != format || im.Bounds().Dx() != 832 || im.Bounds().Dy() != 480 {
+		return nil, "", false
+	}
+	if format == "jpeg" {
+		format = "jpg"
+	}
+	return b, format, true
 }
 
 func parse(b []byte) (job, bool) {
@@ -41,7 +91,7 @@ func parse(b []byte) (job, bool) {
 	}
 	for k, v := range fields {
 		switch k {
-		case "prompt", "seed", "width", "height", "frames", "fps":
+		case "prompt", "seed", "width", "height", "frames", "fps", "first_image_b64":
 		default:
 			return job{}, false
 		}
@@ -52,7 +102,17 @@ func parse(b []byte) (job, bool) {
 	if json.Unmarshal(b, &j) != nil {
 		return job{}, false
 	}
-	return j, strings.TrimSpace(j.Prompt) != "" && len(j.Prompt) <= 4096 && j.Width == 832 && j.Height == 480 && j.FPS == 24 && j.Frames >= 9 && j.Frames <= 121 && j.Frames%8 == 1
+	if strings.TrimSpace(j.Prompt) == "" || len(j.Prompt) > 4096 || j.Width != 832 || j.Height != 480 || j.FPS != 24 || j.Frames < 9 || j.Frames > 121 || j.Frames%8 != 1 {
+		return job{}, false
+	}
+	if raw, exists := fields["first_image_b64"]; exists {
+		b, ext, ok := reference(raw)
+		if !ok {
+			return job{}, false
+		}
+		j.imageBytes, j.imageExt = b, ext
+	}
+	return j, true
 }
 
 type server struct {
@@ -80,8 +140,14 @@ func (s *server) state() (string, error) {
 		return "", err
 	}
 	defer res.Body.Close()
-	var info struct{ State string }
+	var info struct {
+		State      string
+		Conditions bool
+	}
 	err = json.NewDecoder(io.LimitReader(res.Body, 65536)).Decode(&info)
+	if err == nil && info.State == "ready" && !info.Conditions {
+		return "failed", errors.New("resident renderer does not support conditioning")
+	}
 	return info.State, err
 }
 
@@ -100,12 +166,18 @@ func (s *server) generate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "application/json required", 415)
 		return
 	}
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32768))
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxGenerateBody))
 	if err != nil {
 		http.Error(w, "invalid request size", 413)
 		return
 	}
 	j, ok := parse(b)
+	// Preserve the original small T2V request limit. Only a valid bounded
+	// reference image can use the larger ingress budget.
+	if len(b) > maxTextBody && len(j.imageBytes) == 0 {
+		http.Error(w, "invalid request size", 413)
+		return
+	}
 	if !ok {
 		http.Error(w, "invalid clip request", 400)
 		return
@@ -125,6 +197,16 @@ func (s *server) generate(w http.ResponseWriter, r *http.Request) {
 	// Once running, finish or time out a local clip even if the browser disconnects.
 	// This keeps the admission lock and temporary files valid during rendering.
 	j.Out = filepath.Base(dir) + "/clip"
+	if len(j.imageBytes) != 0 {
+		// The local Rust API resolves cond.path relative to the same --out-dir.
+		// This is a generated private pathname; no client data controls it.
+		name := "reference." + j.imageExt
+		if err := os.WriteFile(filepath.Join(dir, name), j.imageBytes, 0600); err != nil {
+			http.Error(w, "temporary reference write failed", 500)
+			return
+		}
+		j.Cond = &condition{Path: filepath.Base(dir) + "/" + name, Index: 0, Strength: 1, CRF: 0}
+	}
 	payload, _ := json.Marshal(j)
 	ctx, cancel := context.WithTimeout(context.Background(), 240*time.Second)
 	defer cancel()
@@ -134,6 +216,9 @@ func (s *server) generate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "renderer unavailable", 502)
 		if errors.Is(err, context.DeadlineExceeded) {
+			// log.Fatal bypasses deferred cleanup. Remove the private take
+			// before terminating this unresponsive worker.
+			os.RemoveAll(dir)
 			log.Fatal("resident renderer timed out")
 		}
 		return
@@ -202,7 +287,7 @@ func main() {
 	}
 	go listen(p, routes(s, false))
 	model := env("MODEL_DIR", "/runpod-volume/weights/ltx25-int8")
-	args := []string{"serve", "--addr", "127.0.0.1:7863", "--out-dir", dir, "--backend", "cuda", "--model-dir", model, "--encoder-weights", "int8", "--encoder-int8", filepath.Join(model, "text_encoder_int8"), "--recipe", "distilled", "--prompt", "preview", "--width", "832", "--height", "480", "--fps", "24", "--frames", "121"}
+	args := []string{"serve", "--addr", "127.0.0.1:7863", "--out-dir", dir, "--conditions", "--backend", "cuda", "--model-dir", model, "--encoder-weights", "int8", "--encoder-int8", filepath.Join(model, "text_encoder_int8"), "--recipe", "distilled", "--prompt", "preview", "--width", "832", "--height", "480", "--fps", "24", "--frames", "121"}
 	cmd := exec.Command("/bin/ltx", args...)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
