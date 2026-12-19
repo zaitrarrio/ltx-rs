@@ -179,9 +179,59 @@ pub fn ic<B: Backend>(
         .attn8
         .parse()
         .map_err(|e| anyhow::anyhow!("--attn8 {e}"))?;
+    clip(
+        be, a, &m, g, schedule, conditions, references, downscale,
+        attention_strength, mask, motion_speed,
+    )?;
+    Ok(())
+}
+
+/// Single-frame IC references on the models already resident in `ltx serve`.
+/// The references occupy extra tokens and never replace the first frame.
+pub(crate) fn reference_clip<B: Backend>(
+    be: &B,
+    a: &RunArgs,
+    m: &models::Loaded<B>,
+    paths: &[PathBuf],
+) -> Result<crate::run::ClipReport> {
+    let g = a.geometry()?;
+    let references = paths
+        .iter()
+        .map(|p| -> Result<Reference> {
+            let image = media::read_image(p)?;
+            Ok(Reference {
+                frames: media::to_frames(&[image])?,
+                strength: 1.0,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (_, h, w) = g.latent();
+    let schedule = a.schedule(g.video_tokens() + references.len() * h * w)?;
+    clip(
+        be, a, m, g, schedule, vec![], references, 1, 1.0, None, a.motion_speed,
+    )
+}
+
+/// Shared native in-context inference, decode and A/V output for CLI and server.
+#[allow(clippy::too_many_arguments)]
+fn clip<B: Backend>(
+    be: &B,
+    a: &RunArgs,
+    m: &models::Loaded<B>,
+    g: Geometry,
+    schedule: ltx_core::schedule::Schedule,
+    conditions: Vec<FrameCondition>,
+    references: Vec<Reference>,
+    downscale: usize,
+    attention_strength: f32,
+    mask: Option<PixelMask>,
+    motion_speed: f32,
+) -> Result<crate::run::ClipReport> {
     let t0 = std::time::Instant::now();
     let ctx = m.text.encode(be, &a.prompt)?;
-    let (scales, neg) = a.guidance(be, &m)?;
+    let (scales, neg) = a.guidance(be, m)?;
+    let prompt_s = t0.elapsed().as_secs_f64();
+    let steps = schedule.steps();
     eprintln!(
         "prompt encoded in {:.2}s; {} steps",
         t0.elapsed().as_secs_f64(),
@@ -212,6 +262,7 @@ pub fn ic<B: Backend>(
     let px = m.pipeline.decode_video(be, &d)?;
     let frames = ltx_model::pipeline::to_frames(&be.download(&px.buf), px.t, px.h, px.w);
     t.decode_s = td.elapsed().as_secs_f64();
+    let ta = std::time::Instant::now();
     let (audio, rate) = match (!a.no_audio)
         .then(|| m.pipeline.decode_audio(be, &d))
         .flatten()
@@ -219,8 +270,16 @@ pub fn ic<B: Backend>(
         Some((au, r)) => (Some(au), r),
         None => (None, 0),
     };
+    t.audio_s = ta.elapsed().as_secs_f64();
     report(&t);
-    write_outputs(&a.out, &frames, g.fps, audio.as_ref(), rate)
+    write_outputs(&a.out, &frames, g.fps, audio.as_ref(), rate)?;
+    Ok(crate::run::ClipReport {
+        geometry: g,
+        audio: audio.is_some(),
+        steps,
+        prompt_s,
+        timings: t,
+    })
 }
 
 fn quant(w: &str) -> Result<WeightQuant> {

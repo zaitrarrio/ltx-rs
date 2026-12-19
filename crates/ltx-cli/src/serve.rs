@@ -10,7 +10,7 @@
 //! - `GET /api/info`: `{engine, version, state: loading | ready | failed, ready, error, busy,
 //!   jobs_done, load_s, defaults}`.
 //! - `POST /api/generate` with a JSON object `{out, prompt?, seed?, width?, height?, frames?,
-//!   fps?, cond?}` (`cond: {path, index?, strength?, crf?}` with `--conditions`: a frame
+//!   fps?, cond?, last_cond?, references?}` (`cond: {path, index?, strength?, crf?}` with `--conditions`: a frame
 //!   condition from a file under `--out-dir`, as `generate --cond` takes it): runs the clip and answers when it is written, `{out, y4m, wav?, width, height,
 //!   frames, fps, steps, seed, seconds: {prompt, denoise, decode, audio, total}}`. `out` is a
 //!   relative name under `--out-dir` (no `..`): the clip is `<out-dir>/<out>.y4m` (+ `.wav`).
@@ -76,6 +76,8 @@ pub struct ChainReq {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Mode {
     pub cond: Option<CondReq>,
+    pub last_cond: Option<CondReq>,
+    pub references: Vec<PathBuf>,
     pub chain: Option<ChainReq>,
     pub two_stage: bool,
     pub diffusion_decode: bool,
@@ -98,6 +100,32 @@ pub fn request_mode(out_dir: &Path, body: &Value, modes: &Modes) -> Result<Mode>
         Ok(v)
     };
     let cond = request_cond(out_dir, body, modes.conditions)?;
+    let last_cond = request_cond(
+        out_dir,
+        &json!({"cond": body.get("last_cond")}),
+        modes.conditions,
+    )?;
+    if let Some(last) = &last_cond {
+        if cond.as_ref().map(|c| c.index) != Some(0) || last.index != -1 {
+            bail!("last_cond requires first at latent 0 and last at latent -1");
+        }
+    }
+    let references = match body.get("references") {
+        None | Some(Value::Null) => vec![],
+        Some(Value::Array(paths)) if (1..=4).contains(&paths.len()) => {
+            if !modes.conditions || cond.is_some() {
+                bail!("references need --conditions and cannot be combined with cond");
+            }
+            paths.iter().map(|v| -> Result<PathBuf> {
+                let path = out_path(out_dir, v.as_str().context("reference path")?)?;
+                if !path.is_file() || !path.canonicalize()?.starts_with(out_dir.canonicalize()?) {
+                    bail!("reference must be a file under --out-dir");
+                }
+                Ok(path)
+            }).collect::<Result<Vec<_>>>()?
+        }
+        Some(_) => bail!("references: 1 to 4 relative image paths"),
+    };
     let chain = match body.get("chain") {
         None | Some(Value::Null) => None,
         Some(c) => {
@@ -145,7 +173,7 @@ pub fn request_mode(out_dir: &Path, body: &Value, modes: &Modes) -> Result<Mode>
         }
     };
     // A chain and a condition are single-stage, VAE-decoded clips: the defaults give way.
-    let plain = cond.is_none() && chain.is_none();
+    let plain = cond.is_none() && references.is_empty() && chain.is_none();
     let two_stage = flag(
         "two_stage",
         modes.two_stage && plain,
@@ -154,10 +182,13 @@ pub fn request_mode(out_dir: &Path, body: &Value, modes: &Modes) -> Result<Mode>
     )?;
     let diffusion_decode = flag(
         "diffusion_decode",
-        modes.dec.diffusion_decode && chain.is_none(),
+        modes.dec.diffusion_decode && chain.is_none() && references.is_empty(),
         modes.dec.diffusion_decode,
         "--diffusion-decode",
     )?;
+    if !references.is_empty() && (chain.is_some() || diffusion_decode) {
+        bail!("references: incompatible with chain or diffusion_decode");
+    }
     if cond.is_some() && chain.is_some() {
         bail!("cond and chain: one or the other");
     }
@@ -169,6 +200,8 @@ pub fn request_mode(out_dir: &Path, body: &Value, modes: &Modes) -> Result<Mode>
     }
     Ok(Mode {
         cond,
+        last_cond,
+        references,
         chain,
         two_stage,
         diffusion_decode,
@@ -291,6 +324,8 @@ pub fn request_args(base: &RunArgs, out_dir: &Path, body: &Value) -> Result<RunA
             "frames",
             "fps",
             "cond",
+            "last_cond",
+            "references",
             "chain",
             "two_stage",
             "diffusion_decode",
@@ -298,7 +333,7 @@ pub fn request_args(base: &RunArgs, out_dir: &Path, body: &Value) -> Result<RunA
         .contains(&k.as_str())
         {
             bail!(
-                "unknown field {k:?} (out, prompt, seed, width, height, frames, fps, cond, chain, two_stage, diffusion_decode)"
+                "unknown field {k:?} (out, prompt, seed, width, height, frames, fps, cond, last_cond, references, chain, two_stage, diffusion_decode)"
             );
         }
     }
@@ -430,6 +465,8 @@ fn info(st: &Mutex<Status>, base: &RunArgs, modes: &Modes) -> Value {
         "busy": s.busy,
         "jobs_done": s.jobs_done,
         "conditions": modes.conditions,
+        "last_cond": modes.conditions,
+        "references": modes.conditions,
         "chain": modes.conditions,
         "two_stage": modes.two_stage,
         "diffusion_decode": modes.dec.diffusion_decode,
@@ -554,7 +591,9 @@ fn one<B: Backend>(
         }));
     }
     let ddec = if mode.diffusion_decode { ddec } else { None };
-    let r = if mode.two_stage {
+    let r = if !mode.references.is_empty() {
+        crate::ic::reference_clip(be, a, m, &mode.references)?
+    } else if mode.two_stage {
         // As `generate --two-stage`.
         run::two_stage_clip(be, a, m, &modes.stage2_sigmas, &modes.dec, ddec)?
     } else {
@@ -565,17 +604,15 @@ fn one<B: Backend>(
             noise_scale: None,
         };
         // As `generate --cond` builds it.
-        let conditions = match cond {
-            Some(c) => {
-                let (imgs, _) = crate::media::read_frames(&c.path)?;
-                vec![ltx_model::pipeline::FrameCondition {
-                    frames: crate::cond::condition_frames(&imgs, c.crf)?,
-                    index: c.index,
-                    strength: c.strength,
-                }]
-            }
-            None => vec![],
-        };
+        let mut conditions = Vec::new();
+        for c in cond.into_iter().chain(mode.last_cond.as_ref()) {
+            let (imgs, _) = crate::media::read_frames(&c.path)?;
+            conditions.push(ltx_model::pipeline::FrameCondition {
+                frames: crate::cond::condition_frames(&imgs, c.crf)?,
+                index: c.index,
+                strength: c.strength,
+            });
+        }
         run::clip(be, a, m, conditions, &opts, ddec.map(|d| (d, &modes.dec)))?
     };
     let t = &r.timings;
@@ -703,6 +740,68 @@ mod tests {
 
     fn base() -> RunArgs {
         W::parse_from(["t", "--synthetic", "--prompt", "a fox", "--seed", "7"]).run
+    }
+
+    /// Execute both native paths on the tiny synthetic stack during the
+    /// image build. No GPU, private weights or remote encoder is involved.
+    #[test]
+    fn resident_conditioned_video_and_audio() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("ltx-media-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let be = ltx_cpu::Cpu;
+        let a = base();
+        let m = a.load(&be, true)?;
+        let modes = Modes { conditions: true, ..Default::default() };
+        for (name, level) in [("first.png", 30u8), ("last.png", 200u8)] {
+            let image = crate::media::Image::new(64, 64, vec![level; 64 * 64 * 3]);
+            crate::media::write_png(&dir.join(name), &image)?;
+        }
+        let first = json!({"path": "first.png", "index": 0, "crf": 0});
+        let last = json!({"path": "last.png", "index": -1, "crf": 0});
+        for body in [
+            json!({"out":"i2v", "frames":9, "cond": first}),
+            json!({"out":"fl2av", "frames":9, "cond": first, "last_cond": last}),
+            json!({"out":"ref2va", "frames":9, "references":["first.png","last.png"]}),
+        ] {
+            let args = request_args(&a, &dir, &body)?;
+            let mode = request_mode(&dir, &body, &modes)?;
+            let result = one(&be, &args, &mode, &m, &modes, None)?;
+            assert_eq!(result["frames"], 9);
+            for ext in [".y4m", ".wav"] {
+                assert!(std::fs::metadata(run::path_with(&args.out, ext))?.len() > 44);
+            }
+        }
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn first_last_and_in_context_are_distinct() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let enabled = Modes { conditions: true, ..Default::default() };
+        let first = json!({"path": "Cargo.toml", "index": 0, "crf": 0});
+        let last = json!({"path": "Cargo.toml", "index": -1, "crf": 0});
+        let pair = json!({"out":"take", "cond": first, "last_cond": last});
+        request_args(&base(), dir, &pair).unwrap();
+        let mode = request_mode(dir, &pair, &enabled).unwrap();
+        assert_eq!(mode.cond.unwrap().index, 0);
+        assert_eq!(mode.last_cond.unwrap().index, -1);
+        let refs = json!({"out":"take", "references":["Cargo.toml","Cargo.toml"]});
+        request_args(&base(), dir, &refs).unwrap();
+        let mode = request_mode(dir, &refs, &enabled).unwrap();
+        assert_eq!(mode.references.len(), 2);
+        assert!(mode.cond.is_none());
+        assert!(request_mode(dir, &refs, &Modes::default()).is_err());
+        for bad in [
+            json!({"last_cond": last}),
+            json!({"cond": first,"last_cond": first}),
+            json!({"cond": first,"references":["Cargo.toml"]}),
+            json!({"references":["../Cargo.toml"]}),
+            json!({"references":[]}),
+            json!({"references":["Cargo.toml"],"chain":{"clips":2}}),
+        ] {
+            assert!(request_mode(dir, &bad, &enabled).is_err(), "{bad}");
+        }
     }
 
     #[test]

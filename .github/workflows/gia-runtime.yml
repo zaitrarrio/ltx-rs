@@ -1,0 +1,41 @@
+name: Gia runtime
+on:
+  push:
+    branches: [deploy/gia-runtime]
+    paths: ["deploy/gia/**", ".github/workflows/gia-runtime.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: gia-runtime-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  image:
+    if: github.repository_owner == 'zaitrarrio' && github.ref == 'refs/heads/deploy/gia-runtime'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}:gia-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build minimal linux/amd64 runtime
+        run: |
+          docker build --platform linux/amd64 --progress=plain --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -f deploy/gia/Dockerfile -t "$IMAGE" .
+          docker image inspect "$IMAGE" --format 'Runtime {{.Size}} bytes'
+      - name: Check runtime
+        run: |
+          if test -f deploy/gia/smoke.py; then python3 deploy/gia/smoke.py --image "$IMAGE"; fi
+          cid=$(docker create "$IMAGE")
+          docker export "$cid" | tar tf - > /tmp/files
+          docker rm "$cid"
+          if grep -E '(^|/)(python[0-9.]*|cargo|rustc|g\+\+|gcc|nvcc|pip3|node)$|\.safetensors$' /tmp/files; then exit 1; fi
+      - name: Publish only this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          docker image inspect "$IMAGE" --format '{{json .RepoDigests}}' >> "$GITHUB_STEP_SUMMARY"
