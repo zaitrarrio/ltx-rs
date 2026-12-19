@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -45,7 +49,7 @@ func TestHealthAndLimits(t *testing.T) {
 		}
 		s.ready.Store(true)
 	}
-	if send(s, "", `{"prompt":"thin ice"}`).Code != 401 || send(s, s.token, strings.Repeat("x", 32769)).Code != 413 || send(s, s.token, "{}").Code != 400 {
+	if send(s, "", `{"prompt":"thin ice"}`).Code != 401 || send(s, s.token, strings.Repeat("x", maxBody+1)).Code != 413 || send(s, s.token, "{}").Code != 400 {
 		t.Fatal("validation")
 	}
 	s.busy.Store(true)
@@ -122,5 +126,115 @@ func TestEncode(t *testing.T) {
 		if err := os.WriteFile(dest, w.Body.Bytes(), 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func inputFixture(t *testing.T, kind string, width int) string {
+	t.Helper()
+	var buf bytes.Buffer
+	pic := image.NewRGBA(image.Rect(0, 0, width, 16))
+	var err error
+	if kind == "png" {
+		err = png.Encode(&buf, pic)
+	} else {
+		err = jpeg.Encode(&buf, pic, nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return `{"mime":"image/` + kind + `","b64":"` + base64.StdEncoding.EncodeToString(buf.Bytes()) + `"}`
+}
+
+func TestMediaContract(t *testing.T) {
+	p := inputFixture(t, "png", 32)
+	q := inputFixture(t, "jpeg", 32)
+	for _, test := range []struct {
+		fields string
+		first  bool
+		last   bool
+		refs   int
+	}{
+		{`"mode":"t2v"`, false, false, 0},
+		{`"mode":"i2v","first_image":` + p, true, false, 0},
+		{`"mode":"fl2av","first_image":` + p + `,"last_image":` + q, true, true, 0},
+		{`"mode":"ref2va","references":[` + p + `,` + q + `]`, false, false, 2},
+	} {
+		j, ok := parse([]byte(`{"prompt":"x",` + test.fields + `}`))
+		if !ok {
+			t.Fatal("valid media request rejected")
+		}
+		dir := t.TempDir()
+		if err := j.stage(dir); err != nil {
+			t.Fatal(err)
+		}
+		if (j.Cond != nil) != test.first || (j.LastCond != nil) != test.last || len(j.References) != test.refs {
+			t.Fatal("wrong media routing")
+		}
+		if test.first && (j.Cond.Index != 0 || j.Cond.CRF != 0) || test.last && (j.LastCond.Index != -1 || j.LastCond.CRF != 0) {
+			t.Fatal("wrong temporal condition")
+		}
+		data, err := json.Marshal(j)
+		if err != nil || bytes.Contains(data, []byte("b64")) || bytes.Contains(data, []byte(dir)) {
+			t.Fatal("resident API received payload or absolute paths")
+		}
+		for _, path := range j.References {
+			if filepath.Dir(path) != filepath.Base(dir) {
+				t.Fatal("reference path escaped job directory")
+			}
+			if _, err := os.Stat(filepath.Join(dir, filepath.Base(path))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, fields := range []string{
+		`"first_image":` + p,
+		`"mode":"t2v","last_image":` + q,
+		`"mode":"other"`, `"mode":"fl2av","first_image":` + p,
+		`"mode":"i2v","first_image":{"url":"https://example.org/x.png"}`,
+		`"mode":"i2v","first_image":` + strings.Replace(p, "image/png", "image/jpeg", 1),
+		`"mode":"i2v","first_image":` + inputFixture(t, "png", 4097),
+		`"mode":"i2v","first_image":` + p + `,"references":[` + q + `]`,
+		`"mode":"ref2va","references":[]`,
+		`"mode":"ref2va","references":[` + strings.Repeat(p+",", 4) + q + `]`,
+		`"mode":"ref2va","references":["../path"]`,
+		`"mode":"ref2va","references":[{"mime":"image/png","b64":"bad!"}]`,
+		`"mode":"i2v","first_image":` + strings.Replace(p, "{", `{"path":"x",`, 1),
+	} {
+		if _, ok := parse([]byte(`{"prompt":"x",` + fields + `}`)); ok {
+			t.Fatal("invalid media accepted")
+		}
+	}
+}
+
+// Exercise the untrusted JSON -> local paths -> failed renderer cleanup path.
+func TestConditionedFailureCleanup(t *testing.T) {
+	s := &server{dir: t.TempDir(), token: "fixture"}
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var j job
+		if json.NewDecoder(r.Body).Decode(&j) != nil || j.Cond == nil || j.LastCond == nil {
+			t.Error("keyframe pair missing")
+			w.WriteHeader(400)
+			return
+		}
+		for _, c := range []*condition{j.Cond, j.LastCond} {
+			if filepath.Dir(c.Path) != filepath.Dir(j.Out) {
+				t.Error("cross-job input")
+			}
+			if _, err := os.Stat(filepath.Join(s.dir, c.Path)); err != nil {
+				t.Error(err)
+			}
+		}
+		w.WriteHeader(500)
+	}))
+	defer fixture.Close()
+	s.base = fixture.URL
+	s.client = fixture.Client()
+	s.ready.Store(true)
+	w := send(s, s.token, `{"prompt":"x","mode":"fl2av","first_image":` + inputFixture(t, "png", 64) + `,"last_image":` + inputFixture(t, "jpeg", 64) + `}`)
+	if w.Code != 502 {
+		t.Fatal(w.Code)
+	}
+	if files, err := os.ReadDir(s.dir); err != nil || len(files) != 0 || s.busy.Load() {
+		t.Fatal("conditioned cleanup")
 	}
 }

@@ -44,7 +44,8 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 ENV CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_PROFILE_RELEASE_PANIC=unwind
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo build --locked --release -p ltx-cli --bin ltx --no-default-features --features cuda \
+    cargo test --locked --release -p ltx-cli --bin ltx --no-default-features --features cuda serve::tests \
+ && cargo build --locked --release -p ltx-cli --bin ltx --no-default-features --features cuda \
  && target/release/ltx serve --help >/dev/null
 COPY --from=cuda /libs /rootfs/opt/cuda
 COPY --from=worker /worker /rootfs/bin/worker

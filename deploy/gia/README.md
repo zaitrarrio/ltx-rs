@@ -43,3 +43,31 @@ The gateway must enforce Gia login, rate limits and RunPod authentication. Keep 
 ```
 
 Only the prompt is required. Its UTF-8 length is capped at 4,096 bytes. The seed defaults to zero and must fit in an unsigned 32-bit integer. Width, height and fps are fixed as shown. The default length is 121 frames. Valid lengths range from 9 through 121 in increments of eight. Run one short clip before enabling wider traffic. Confirm audio, video, timing, access control and return to zero workers.
+
+## Image-conditioned generation
+
+The same private `POST /generate` accepts a lowercase `mode` in addition to
+the clip settings. The resident Rust server runs with `--conditions`, loading
+the video VAE encoder once. Every mode retains native video and audio generation.
+
+| Mode | Required media | Inference |
+| --- | --- | --- |
+| `t2v` (default) | None | Prompt and seed |
+| `i2v` | `first_image` | VAE frame condition at latent index 0 |
+| `fl2av` | `first_image`, `last_image` | VAE frame conditions at 0 and −1, the last latent position |
+| `ref2va` | `references` containing 1–4 images | Separate VAE reference tokens in the native in-context pipeline |
+
+An image is a JSON object with exactly `mime` (`image/png` or `image/jpeg`)
+and `b64` (standard padded base64, without a data URI prefix). Maximum size
+is 1 MiB per image, 3 MiB combined, 4096 pixels per side and 4,300,000
+bytes per request. The worker rejects invalid images, mixed modes, remote
+URLs and client-selected paths. It removes the job's private files after
+rendering, including on ordinary errors.
+
+The deployed distilled weights supply the in-context transformer. The default
+worker does not load a separate character LoRA. A reference is guidance,
+and an end keyframe is a learned temporal condition. Check character likeness,
+framing and endpoint accuracy visually before approving a take. The image
+build runs the Go transport and mux tests and exercises the native
+conditioned A/V paths on synthetic CPU weights. Verify the real CUDA model
+with a short canary before rolling out.
