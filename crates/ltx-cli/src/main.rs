@@ -74,7 +74,7 @@ enum Cmd {
         /// first clip).
         #[arg(long, default_value_t = 0)]
         overlap: usize,
-        /// distilled | stage2 | N (the unshifted linspace ladder of N steps)
+        /// distilled | distilled:N | stage2 | N (the unshifted linspace ladder of N steps)
         /// | full | full:N (the full transformer's shifted ladder, 30 or N
         /// steps, for this canvas's tokens).
         #[arg(long, default_value = "distilled")]
@@ -161,7 +161,7 @@ enum Cmd {
         /// `latent_upsampler/` ×2, then `--stage2-sigmas` at the full canvas.
         #[arg(long)]
         two_stage: bool,
-        /// Stage 2's ladder (distilled | stage2 | N).
+        /// Stage 2's ladder (distilled | distilled:N | stage2 | N).
         #[arg(long, default_value = "stage2")]
         stage2_sigmas: String,
         /// H.264 CRF a single-image condition is re-compressed at before
@@ -549,9 +549,12 @@ fn quantize(
 /// `--sigmas`; `tokens` (packed video tokens, keyframes included) sets the
 /// full transformer's shift.
 pub(crate) fn parse_sigmas(s: &str, tokens: usize) -> Result<Schedule> {
-    let bad = || anyhow!("--sigmas: distilled | stage2 | N | full | full:N, got {s}");
+    let bad = || anyhow!("--sigmas: distilled | distilled:N | stage2 | N | full | full:N, got {s}");
     Ok(match s {
         "distilled" => Schedule::distilled(),
+        d if d.starts_with("distilled:") => {
+            Schedule::distilled_steps(d[10..].parse().map_err(|_| bad())?)?
+        }
         "stage2" => Schedule::from_sigmas(&schedule::STAGE_2)?,
         "full" => Schedule::full(schedule::FULL_STEPS, tokens)?,
         f if f.starts_with("full:") => Schedule::full(f[5..].parse().map_err(|_| bad())?, tokens)?,

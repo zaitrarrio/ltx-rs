@@ -236,14 +236,18 @@ pub fn write_y4m_to(
     rgb: &[u8],
     fps: u32,
 ) -> Result<()> {
+    let px = width
+        .checked_mul(height)
+        .context("RGB dimensions overflow")?;
+    let stride = px.checked_mul(3).context("RGB frame too large")?;
+    if stride == 0 || frames == 0 || frames > rgb.len() / stride || fps == 0 {
+        bail!("invalid RGB dimensions, fps or truncated frame buffer");
+    }
     writeln!(
         f,
         "YUV4MPEG2 W{width} H{height} F{fps}:1 Ip A1:1 C444 XCOLORRANGE=FULL"
     )?;
-    let px = width * height;
-    let mut planes = vec![0u8; 3 * px];
-    for fr in 0..frames {
-        let p = &rgb[fr * px * 3..(fr + 1) * px * 3];
+    let convert = |p: &[u8], planes: &mut [u8]| {
         for i in 0..px {
             let (r, g, b) = (p[3 * i] as f32, p[3 * i + 1] as f32, p[3 * i + 2] as f32);
             planes[i] = (0.299 * r + 0.587 * g + 0.114 * b)
@@ -256,8 +260,31 @@ pub fn write_y4m_to(
                 .round()
                 .clamp(0.0, 255.0) as u8;
         }
-        f.write_all(b"FRAME\n")?;
-        f.write_all(&planes)?;
+    };
+    // Bound the scratch space to 32 MiB (or a single large frame). The
+    // writer sees complete frames in order, including the last partial batch.
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let batch = if px < 65536 {
+        1
+    } else {
+        workers.min(8).min(frames).min((32 << 20) / stride).max(1)
+    };
+    let mut scratch = vec![0u8; stride * batch];
+    for chunk in rgb[..frames * stride].chunks(stride * batch) {
+        let out = &mut scratch[..chunk.len()];
+        if chunk.len() == stride {
+            convert(chunk, out);
+        } else {
+            std::thread::scope(|scope| {
+                for (src, dst) in chunk.chunks_exact(stride).zip(out.chunks_exact_mut(stride)) {
+                    scope.spawn(move || convert(src, dst));
+                }
+            });
+        }
+        for planes in out.chunks_exact(stride) {
+            f.write_all(b"FRAME\n")?;
+            f.write_all(planes)?;
+        }
     }
     Ok(())
 }
@@ -369,6 +396,40 @@ pub fn decode_wav(data: &[u8], target_rate: usize) -> Result<[Vec<f32>; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn y4m_rejects_bad_geometry_before_writing() {
+        let mut out = Vec::new();
+        for (n, w, h, fps) in [
+            (1, usize::MAX, 2, 24),
+            (1, 0, 1, 24),
+            (2, 1, 1, 24),
+            (1, 1, 1, 0),
+        ] {
+            assert!(write_y4m_to(&mut out, n, w, h, &[0; 3], fps).is_err());
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn y4m_batch_preserves_frame_order_and_bytes() {
+        let pixels = 256 * 256;
+        let rgb: Vec<_> = (0..9 * pixels * 3).map(|i| (i / 13) as u8).collect();
+        let mut all = Vec::new();
+        write_y4m_to(&mut all, 9, 256, 256, &rgb, 16).unwrap();
+        let mut expected = Vec::new();
+        for frame in rgb.chunks_exact(pixels * 3) {
+            let mut one = Vec::new();
+            write_y4m_to(&mut one, 1, 256, 256, frame, 16).unwrap();
+            let header = one.iter().position(|b| *b == b'\n').unwrap() + 1;
+            expected.extend_from_slice(if expected.is_empty() {
+                &one
+            } else {
+                &one[header..]
+            });
+        }
+        assert_eq!(all.as_slice(), expected.as_slice());
+    }
 
     #[test]
     fn y4m_and_wav_round_trip() {
