@@ -167,8 +167,10 @@ State and invariants only; the reasoning is in `docs/design.md`.
   deviations still download the two x0 buffers (no device reduction op).
   Two-stage propagates it to both stages.
 - CLI: `ltx check | plan | generate | serve | chain | ic | hdr | dfr | decode |
-  quantize | quantize-encoder`;
-  `--synthetic` runs the tiny
+  quantize | quantize-encoder | download`;
+  `download` fetches the weights into `--model-dir` (Hugging Face by
+  default, `--source r2` for the private `fv-weights` bucket, `--plan`
+  for a `weights plan` file); see `docs/download.md`. `--synthetic` runs the tiny
   configs on synthetic weights through the whole path
   (`crates/ltx-cli/tests/synthetic.rs`). `chain` needs clips of at least
   two overlaps when audio is on (the stitcher's sync contract).
