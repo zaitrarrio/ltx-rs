@@ -236,15 +236,17 @@ pub fn write_y4m_to(
     rgb: &[u8],
     fps: u32,
 ) -> Result<()> {
+    let px = width
+        .checked_mul(height)
+        .context("RGB dimensions overflow")?;
+    let stride = px.checked_mul(3).context("RGB frame too large")?;
+    if stride == 0 || frames == 0 || frames > rgb.len() / stride || fps == 0 {
+        bail!("invalid RGB dimensions, fps or truncated frame buffer");
+    }
     writeln!(
         f,
         "YUV4MPEG2 W{width} H{height} F{fps}:1 Ip A1:1 C444 XCOLORRANGE=FULL"
     )?;
-    let px = width * height;
-    let stride = 3 * px;
-    if stride == 0 || frames > rgb.len() / stride {
-        anyhow::bail!("invalid RGB dimensions or truncated frame buffer");
-    }
     let convert = |p: &[u8], planes: &mut [u8]| {
         for i in 0..px {
             let (r, g, b) = (p[3 * i] as f32, p[3 * i + 1] as f32, p[3 * i + 2] as f32);
@@ -394,6 +396,20 @@ pub fn decode_wav(data: &[u8], target_rate: usize) -> Result<[Vec<f32>; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn y4m_rejects_bad_geometry_before_writing() {
+        let mut out = Vec::new();
+        for (n, w, h, fps) in [
+            (1, usize::MAX, 2, 24),
+            (1, 0, 1, 24),
+            (2, 1, 1, 24),
+            (1, 1, 1, 0),
+        ] {
+            assert!(write_y4m_to(&mut out, n, w, h, &[0; 3], fps).is_err());
+            assert!(out.is_empty());
+        }
+    }
 
     #[test]
     fn y4m_batch_preserves_frame_order_and_bytes() {

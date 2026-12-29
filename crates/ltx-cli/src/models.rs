@@ -49,8 +49,12 @@ impl<B: Backend> Text<B> {
     pub fn placement(&self) -> &'static str {
         match &self.source {
             TextSource::Service(_) => "service",
-            TextSource::Local { tokenizer: None, .. } => "synthetic",
-            TextSource::Local { layers: Some(_), .. } => "streamed",
+            TextSource::Local {
+                tokenizer: None, ..
+            } => "synthetic",
+            TextSource::Local {
+                layers: Some(_), ..
+            } => "streamed",
             TextSource::Local { .. } => "resident",
         }
     }
