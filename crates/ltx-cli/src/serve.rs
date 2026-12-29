@@ -280,6 +280,7 @@ const MAX_HEAD: usize = 16 << 10;
 
 #[derive(Default)]
 struct Status {
+    backend: String,
     state: &'static str,
     error: Option<String>,
     load_s: Option<f64>,
@@ -456,6 +457,9 @@ fn info(st: &Mutex<Status>, base: &RunArgs, modes: &Modes) -> Value {
     let s = st.lock().unwrap();
     json!({
         "engine": "ltx",
+        "backend": s.backend,
+        "synthetic": base.synthetic,
+        "variant": if base.full() { "ltx25-full" } else { "ltx25-distilled" },
         "version": env!("CARGO_PKG_VERSION"),
         "state": s.state,
         // h3 / fastwan serve's field, for a supervisor that probes all three alike.
@@ -625,6 +629,15 @@ fn one<B: Backend>(
         "frames": r.geometry.frames,
         "fps": r.geometry.fps,
         "steps": r.steps,
+        "stage_steps": r.stage_steps,
+        "sigmas": a.sigmas,
+        "weights": a.weights,
+        "attn8": a.attn8,
+        "prompt_source": match m.text.placement() {
+            "resident" | "streamed" => "encoder",
+            other => other,
+        },
+        "text_placement": m.text.placement(),
         "seed": a.seed,
         "two_stage": mode.two_stage,
         "diffusion_decode": mode.diffusion_decode,
@@ -667,6 +680,7 @@ pub fn serve<B: Backend>(
     let listener = TcpListener::bind(&s.addr).with_context(|| format!("bind {}", s.addr))?;
     eprintln!("ltx serve: listening on {}", listener.local_addr()?);
     let st = Arc::new(Mutex::new(Status {
+        backend: be.name(),
         state: "loading",
         ..Status::default()
     }));
@@ -767,6 +781,8 @@ mod tests {
             let mode = request_mode(&dir, &body, &modes)?;
             let result = one(&be, &args, &mode, &m, &modes, None)?;
             assert_eq!(result["frames"], 9);
+            assert_eq!(result["prompt_source"], "synthetic");
+            assert_eq!(result["stage_steps"], json!([result["steps"]]));
             for ext in [".y4m", ".wav"] {
                 assert!(std::fs::metadata(run::path_with(&args.out, ext))?.len() > 44);
             }

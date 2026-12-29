@@ -276,6 +276,7 @@ fn clip<B: Backend>(
     Ok(crate::run::ClipReport {
         geometry: g,
         audio: audio.is_some(),
+        stage_steps: vec![steps],
         steps,
         prompt_s,
         timings: t,

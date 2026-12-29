@@ -55,6 +55,20 @@ impl Schedule {
         Self::from_sigmas(&DISTILLED).expect("constant ladder")
     }
 
+    /// Same endpoint-preserving subsample as fastvideo-ots _sigmas.
+    /// Ties round to the even index, as in Python's round.
+    pub fn distilled_steps(n: usize) -> Result<Self> {
+        if !(1..=DISTILLED.len()).contains(&n) {
+            return Err(Error::Config("distilled steps must be 1..=8".into()));
+        }
+        let last = (DISTILLED.len() - 1) as f64;
+        let intervals = (n - 1).max(1) as f64;
+        let sigmas: Vec<_> = (0..n)
+            .map(|i| DISTILLED[(i as f64 * last / intervals).round_ties_even() as usize])
+            .collect();
+        Self::from_sigmas(&sigmas)
+    }
+
     /// The pipelines' default without explicit sigmas:
     /// `np.linspace(1.0, 1 / n, n)`, unshifted (the released scheduler
     /// config).
@@ -211,6 +225,27 @@ mod tests {
         (8, 6240, &[0x3f800000, 0x3f796355, 0x3f70be80, 0x3f64f637, 0x3f53f3d8, 0x3f393f25, 0x3f093f36, 0x3dccccd8, 0x00000000], &[0x447a0000, 0x44738b01, 0x446b1a09, 0x445f9872, 0x444efc21, 0x4434e7aa, 0x440607bb, 0x42c8000b]),
         (2, 500, &[0x3f800000, 0x3dccccd0, 0x00000000], &[0x447a0000, 0x42c80003]),
     ];
+
+    #[test]
+    fn ots_subsamples_use_the_distilled_endpoints() {
+        let indices: &[&[usize]] = &[
+            &[0],
+            &[0, 7],
+            &[0, 4, 7],
+            &[0, 2, 5, 7],
+            &[0, 2, 4, 5, 7],
+            &[0, 1, 3, 4, 6, 7],
+            &[0, 1, 2, 4, 5, 6, 7],
+            &[0, 1, 2, 3, 4, 5, 6, 7],
+        ];
+        for ids in indices {
+            let expected: Vec<_> = ids.iter().map(|&i| DISTILLED[i]).collect();
+            let ladder = Schedule::distilled_steps(ids.len()).unwrap();
+            assert_eq!(ladder, Schedule::from_sigmas(&expected).unwrap());
+        }
+        assert!(Schedule::distilled_steps(0).is_err());
+        assert!(Schedule::distilled_steps(9).is_err());
+    }
 
     #[test]
     fn distilled_ladder_ends_at_zero_and_scales_timesteps() {

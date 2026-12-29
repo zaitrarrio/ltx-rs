@@ -86,7 +86,7 @@ pub struct RunArgs {
     pub max_seconds: f64,
     #[arg(long, default_value_t = 24.0)]
     pub fps: f32,
-    /// The distilled recipe's ladder: distilled | stage2 | N (unshifted
+    /// The distilled recipe's ladder: distilled | distilled:N | stage2 | N (unshifted
     /// linspace) | full | full:N (the full recipe's shifted ladder).
     /// Default: distilled, or the full recipe's `--steps` ladder.
     #[arg(long)]
@@ -628,6 +628,7 @@ pub(crate) fn two_stage_clip<B: Backend>(
     Ok(ClipReport {
         geometry: g,
         audio: out.audio.is_some(),
+        stage_steps: vec![req.schedule.steps(), stage2.schedule.steps()],
         steps,
         prompt_s,
         timings: t,
@@ -678,6 +679,7 @@ pub struct ClipReport {
     pub geometry: Geometry,
     pub audio: bool,
     pub steps: usize,
+    pub stage_steps: Vec<usize>,
     pub prompt_s: f64,
     pub timings: Timings,
 }
@@ -758,6 +760,7 @@ pub(crate) fn clip<B: Backend>(
     Ok(ClipReport {
         geometry: g,
         audio: out.audio.is_some(),
+        stage_steps: vec![steps],
         steps,
         prompt_s,
         timings: t,
