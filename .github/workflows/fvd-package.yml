@@ -1,0 +1,23 @@
+name: fvd native package
+on:
+  push:
+    branches: [build/fvd-linux-1230]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Build desktop engine
+        run: |
+          cargo build --profile release -p ltx-cli --no-default-features --features wgpu
+          strip target/release/ltx
+          target/release/ltx --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fvd-ltx-linux
+          path: target/release/ltx
+          retention-days: 3
